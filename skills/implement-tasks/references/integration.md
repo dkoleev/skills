@@ -13,7 +13,7 @@ For every task entering integration (automatically via `approval=auto`, or on `a
 - The destination matches the recorded `primary_checkout` and `primary_branch`.
 - The worktree belongs to the task and its branch and `HEAD` still match the verified target commit (`reviewed_sha` when reviewed, or `submitted_sha` when `review_skipped == true`).
 - The task worktree is clean and archived evidence (`summary.md`, listed artifacts, and `review-state.json` when review ran) already exists in `<git-common-dir>/implement-tasks/<task-id>/`.
-- In `pr` delivery mode, verify via `gh pr view <pr-url> --json state,headRefOid,mergeStateStatus,statusCheckRollup` that `headRefOid` still matches the verified target commit and checks are green (`ci_status` is `"pass"` or `"no-checks"`), or detect cleanly if the PR was already merged manually on GitHub.
+- In `pr` delivery mode, verify via `gh pr view <pr-url> --json state,headRefOid,mergeStateStatus,statusCheckRollup` that `headRefOid` still matches the verified target commit and checks are green (`ci_status` is `"pass"` or `"no-checks"`), or detect cleanly if the PR was already merged manually on GitHub. When the user approves a PR whose checks are red only because of a failure already present on `<primary_branch>`, check the latest `<primary_branch>` run first; if it has since turned green, run `gh pr update-branch <pr-url>` and wait for `gh pr checks <pr-url> --watch` again, so the task's own tests run in CI before merge. Merge on red only when `<primary_branch>` is still red, and say so in the Status Pane and the `Done` summary.
 
 If the task commit changed since verified completion, re-evaluate the Review Gate (and re-run peer review if required) and obtain fresh user `approve` if required before integrating.
 
@@ -29,7 +29,7 @@ If the task commit changed since verified completion, re-evaluate the Review Gat
 ### Path B: `pr` delivery mode (GitHub Pull Request + CI gate)
 
 1. Verify the primary checkout has no merge in progress, a clean Git index, and no uncommitted local edits overlapping `<primary_branch>`.
-2. Unless `state == "MERGED"` already (merged manually by the user on GitHub), merge the PR via `gh pr merge <pr-url> --merge --delete-branch`. If GitHub reports a merge conflict or branch-protection block:
+2. Unless `state == "MERGED"` already (merged manually by the user on GitHub), merge the PR via `gh pr merge <pr-url> --merge`, then delete the remote branch with `git -C "<primary_checkout>" push origin --delete <task_branch>`. Leave `--delete-branch` off: run beside a linked worktree, it also tries to remove that worktree and the local branch, which fails midway on Windows long paths (Unity `Library/`, `node_modules/`) and strands a half-deleted folder; the worktree and local branch go in **Automatic post-merge cleanup** instead. If GitHub reports a merge conflict or branch-protection block:
    - For routine merge conflicts with `origin/<primary_branch>`, instruct the Worker to update `<task_branch>` cleanly from `origin/<primary_branch>`, re-verify locally, push, re-check CI (and pass a delta review when non-trivial), staying within the 5-round cap.
    - Otherwise leave the PR and worktree open, update `status.md` (`needs attention`), open/update `summary-<task-id>`, and escalate to the user.
 3. Sync the primary checkout with `git -C "<primary_checkout>" pull --ff-only origin "<primary_branch>"` and verify `<approved-sha>` is an ancestor of `HEAD` (`git merge-base --is-ancestor <approved-sha> HEAD`).
@@ -57,5 +57,5 @@ Once a task is merged and verified (either via risk-gated auto-merge or after us
    - Verify `workspace_id` against `herdr worktree list --cwd "<primary_checkout>"`.
    - Remove the workspace and worktree via `herdr worktree remove --workspace "<workspace_id>"`.
    - Delete the merged local task branch safely (`git -C "<primary_checkout>" branch -d "<task_branch>"`, never `-D`).
-4. Never use `--force` on `git worktree remove` or `-D` on `git branch`. If any cleanup step fails, preserve the checkout and report its exact state.
+4. Never use `--force` on `git worktree remove` or `-D` on `git branch`. If any cleanup step fails, preserve the checkout and report its exact state. On Windows, a `Filename too long` failure means `core.longpaths` is off: report it and ask the user to run `git config --global core.longpaths true` rather than changing their config yourself.
 5. Refresh `<git-common-dir>/implement-tasks/status.md` and redraw the Runner's **Status Pane** with the per-task outcome, PR link (in `pr` mode), destination merge commit SHA, card `Done` commit SHA, verification results, cleanup status, and clickable links to the durable `summary.md` and archived artifacts.

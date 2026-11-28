@@ -1,0 +1,59 @@
+"""Exercise the Runner state commands in a disposable Git project."""
+
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+
+RUN_STATE = Path(__file__).resolve().parents[1] / 'skills/implement-tasks/scripts/run_state.py'
+
+
+class RunStateWorkflow(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.repo = Path(directory.name)
+        subprocess.run(['git', 'init', '--quiet'], cwd=self.repo, check=True)
+        self.base = self.repo / '.git/implement-tasks'
+
+    def command(self, *args):
+        return subprocess.run([sys.executable, str(RUN_STATE), *args], cwd=self.repo, check=True,
+                              capture_output=True, text=True, encoding='utf-8')
+
+    def status(self):
+        return (self.base / 'status.md').read_text(encoding='utf-8')
+
+    def test_status_lists_only_tasks_from_the_current_invocation(self):
+        self.command('start', 'delivery_mode=pr', 'status_terminal_id=t1')
+        self.command('set', 'TASK-1', 'phase=done', 'merge_sha=aaaaaaa1', 'done_commit_sha=bbbbbbb2')
+        self.command('start', 'delivery_mode=pr')
+        self.command('set', 'TASK-2', 'phase=implementing', 'worker_harness=agy', 'worker_model=neon')
+
+        status = self.status()
+        self.assertIn('| TASK-2 | implementing | Worker: agy/neon (default)', status)
+        self.assertNotIn('TASK-1', status)
+        self.assertEqual(json.loads((self.base / 'session.json').read_text())['status_terminal_id'], 't1')
+
+    def test_set_merges_fields_and_keeps_windows_paths_and_json_values(self):
+        self.command('start')
+        self.command('set', 'TASK-3', r'worktree_path=C:\Users\me\wt\task-3', 'review_skipped=false')
+        self.command('set', 'TASK-3', 'phase=awaiting_approval', 'approval_reason=touches scenes', 'pr_number=6',
+                     'pr_url=https://example.test/pull/6', 'ci_status=pass')
+
+        run = json.loads((self.base / 'TASK-3/run.json').read_text(encoding='utf-8'))
+        self.assertEqual(run['worktree_path'], r'C:\Users\me\wt\task-3')
+        self.assertIs(run['review_skipped'], False)
+        self.assertEqual(run['pr_number'], 6)
+        status = self.status()
+        self.assertIn('[PR #6](https://example.test/pull/6) · CI pass', status)
+        self.assertIn('## Awaiting Human Approval', status)
+        self.assertIn('**TASK-3:** touches scenes', status)
+        self.assertIn('`approve TASK-3`', status)
+
+
+if __name__ == '__main__':
+    unittest.main()

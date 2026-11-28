@@ -17,3 +17,5 @@ jobs:
         run: python3 scripts/check_docs.py
       - name: Test the routing editor and Runner commands
         run: python3 scripts/test_routing.py
+      - name: Test the Runner state commands
+        run: python3 scripts/test_run_state.py

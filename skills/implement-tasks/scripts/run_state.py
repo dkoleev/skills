@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""Runner state: update Session and Run Records atomically and render status.md from them."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from datetime import datetime
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+
+APPROVAL_PHASES = {'awaiting_approval'}
+ATTENTION_PHASES = {'escalated', 'blocked', 'needs_attention'}
+ACTIVE_PHASES = {'starting', 'implementing', 'review_starting', 'reviewing', 'publishing_pr', 'ci_running'}
+
+
+def state_dir():
+    common = subprocess.run(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'],
+                            capture_output=True, text=True, check=True).stdout.strip()
+    return Path(common) / 'implement-tasks'
+
+
+def parse_pairs(pairs):
+    values = {}
+    for pair in pairs:
+        key, sep, raw = pair.partition('=')
+        if not sep or not key:
+            raise SystemExit(f'expected key=value, got {pair!r}')
+        try:
+            values[key] = json.loads(raw)
+        except json.JSONDecodeError:
+            values[key] = raw
+    return values
+
+
+def read(path):
+    return json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
+
+
+def write(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, suffix='.tmp')
+    with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+        json.dump(data, handle, indent=2)
+        handle.write('\n')
+    os.replace(tmp, path)
+
+
+def short(sha):
+    return f'`{sha[:7]}`' if sha else '—'
+
+
+def role(run, prefix):
+    harness = run.get(f'{prefix}_harness')
+    if not harness:
+        return None
+    model = run.get(f'{prefix}_model') or 'default'
+    effort = run.get(f'{prefix}_effort') or 'default'
+    return f'{prefix.capitalize()}: {harness}/{model} ({effort})'
+
+
+def row(run):
+    harness = ' · '.join(filter(None, (role(run, 'worker'), role(run, 'reviewer')))) or '—'
+    if run.get('review_skipped'):
+        rounds = f"skipped ({run.get('review_skip_reason') or 'review'})"
+    else:
+        rounds = f"{run.get('round', 0)}/5"
+    sha = short(run.get('reviewed_sha') or run.get('submitted_sha'))
+    pr = f"[PR #{run['pr_number']}]({run['pr_url']})" if run.get('pr_url') else '—'
+    if run.get('pr_url') and run.get('ci_status'):
+        pr += f" · CI {run['ci_status']}"
+    notes = run.get('notes') or ''
+    if run.get('phase') == 'done':
+        notes = f"merged {short(run.get('merge_sha'))} · `Done` {short(run.get('done_commit_sha'))}"
+    return f"| {run['task_id']} | {run.get('phase', '—')} | {harness} | {rounds} | {sha} | {pr} | {notes} |"
+
+
+def render(base):
+    session = read(base / 'session.json')
+    runs = [read(base / task / 'run.json') for task in session.get('tasks', [])]
+    runs = [run for run in runs if run]
+    active = sum(run.get('phase') in ACTIVE_PHASES for run in runs)
+    mode = '`--handle`' if session.get('mode') == 'handle' else 'risk-gated auto-merge'
+    rules = 'configured' if session.get('rules_configured') else 'not configured'
+    throttled = ', '.join(f'`{h}`' for h in session.get('throttled_harnesses', [])) or 'none'
+    lines = [
+        '# implement-tasks — Status', '',
+        f"- **Delivery mode:** `{session.get('delivery_mode', 'local')}`",
+        f'- **Integration mode:** {mode} (rules {rules})',
+        f"- **Review mode:** `{session.get('review_mode', 'default')}`",
+        f"- **Primary branch / base_sha:** `{session.get('primary_branch', '?')}` @ {short(session.get('base_sha'))}",
+        f'- **Active slots:** `{active}/10`',
+        f"- **Last updated:** {datetime.now().astimezone():%Y-%m-%d %H:%M:%S %z}",
+        f'- **Throttled harnesses:** {throttled}', '',
+        '## Queue Status', '',
+        '| Task ID | Phase / Status | Harness / Model | Round | SHA | PR / CI | Notes / Next Action |',
+        '| :--- | :--- | :--- | :--- | :--- | :--- | :--- |',
+        *map(row, runs),
+    ]
+    for title, phases in (('Awaiting Human Approval', APPROVAL_PHASES), ('Needs Attention', ATTENTION_PHASES)):
+        waiting = [run for run in runs if run.get('phase') in phases]
+        if waiting:
+            lines += ['', f'## {title}', '']
+            for run in waiting:
+                summary = (base / run['task_id'] / 'summary.md').as_uri()
+                lines.append(f"- **{run['task_id']}:** {run.get('approval_reason') or run.get('notes') or 'see summary'}"
+                             f" · [summary.md]({summary}) · `approve {run['task_id']}`")
+    if session.get('skipped'):
+        lines += ['', '## Skipped & Deferred', '', *(f'- {reason}' for reason in session['skipped'])]
+    path = base / 'status.md'
+    path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    return path
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest='command', required=True)
+    start = commands.add_parser('start', help='begin an invocation: reset session.json to the given fields')
+    start.add_argument('pairs', nargs='*')
+    session = commands.add_parser('session', help='merge fields into session.json')
+    session.add_argument('pairs', nargs='+')
+    task = commands.add_parser('set', help='merge fields into <task>/run.json and add the task to this invocation')
+    task.add_argument('task_id')
+    task.add_argument('pairs', nargs='*')
+    commands.add_parser('render', help='rewrite status.md from session.json and its Run Records')
+    args = parser.parse_args(argv)
+
+    base = state_dir()
+    session_path = base / 'session.json'
+    if args.command == 'start':
+        old = read(session_path)
+        keep = {k: old[k] for k in ('status_pane_id', 'status_terminal_id') if k in old}
+        write(session_path, {**keep, **parse_pairs(args.pairs), 'tasks': [], 'skipped': []})
+    elif args.command == 'session':
+        write(session_path, {**read(session_path), **parse_pairs(args.pairs)})
+    elif args.command == 'set':
+        run_path = base / args.task_id / 'run.json'
+        write(run_path, {**read(run_path), **parse_pairs(args.pairs), 'task_id': args.task_id})
+        data = read(session_path)
+        if args.task_id not in data.setdefault('tasks', []):
+            data['tasks'].append(args.task_id)
+            write(session_path, data)
+    print(render(base))
+
+
+if __name__ == '__main__':
+    main()
