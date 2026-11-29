@@ -128,7 +128,18 @@ def main(argv=None):
     task.add_argument('task_id')
     task.add_argument('pairs', nargs='*')
     commands.add_parser('render', help='rewrite status.md from session.json and its Run Records')
+    pane = commands.add_parser('pane', help='print the Herdr GUI pane ID hosting a terminal')
+    pane.add_argument('terminal')
     args = parser.parse_args(argv)
+
+    if args.command == 'pane':
+        layout = json.loads(subprocess.run(['herdr-app', 'ls'], capture_output=True, text=True, check=True).stdout)
+        panes = [t['pane'] for s in layout['spaces'] for tab in s['tabs'] for t in tab['terminals']
+                 if t['terminal'] == args.terminal]
+        if not panes:
+            raise SystemExit(f'terminal {args.terminal} not found in herdr-app ls')
+        print(panes[0])
+        return
 
     base = state_dir()
     session_path = base / 'session.json'

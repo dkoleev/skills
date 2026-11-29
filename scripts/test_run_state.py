@@ -1,11 +1,13 @@
 """Exercise the Runner state commands in a disposable Git project."""
 
+import io
 import json
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.dont_write_bytecode = True
 
@@ -53,6 +55,21 @@ class RunStateWorkflow(unittest.TestCase):
         self.assertIn('## Awaiting Human Approval', status)
         self.assertIn('**TASK-3:** touches scenes', status)
         self.assertIn('`approve TASK-3`', status)
+
+    def test_pane_resolves_the_gui_pane_hosting_a_terminal(self):
+        sys.path.insert(0, str(RUN_STATE.parent))
+        import run_state
+        layout = {'spaces': [{'tabs': [{'terminals': [{'terminal': 't1', 'pane': 'p1'}]},
+                                       {'terminals': [{'terminal': 't2', 'pane': 'p7'}]}]}]}
+        listed = subprocess.CompletedProcess(['herdr-app', 'ls'], 0, stdout=json.dumps(layout))
+        with mock.patch.object(run_state.subprocess, 'run', return_value=listed) as run, \
+                mock.patch('sys.stdout', new=io.StringIO()) as out:
+            run_state.main(['pane', 't2'])
+            self.assertEqual(out.getvalue().strip(), 'p7')
+            with self.assertRaises(SystemExit) as missing:
+                run_state.main(['pane', 't9'])
+        self.assertIn('t9', str(missing.exception))
+        self.assertEqual(run.call_args.args[0], ['herdr-app', 'ls'])
 
 
 if __name__ == '__main__':

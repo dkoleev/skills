@@ -4,7 +4,7 @@
 
 Detect the Orchestration Backend from the current session environment:
 
-- **Herdr GUI (primary):** `HC_TERMINAL_ID` is set. Use `herdr-app` for window layout (`space.new`, `tab.new`, `pane.split`, `pane.rename`, `space.close`) and `hc` for terminal lifecycle and messaging (`run`, `ls`, `get`, `read`, `send`, `keys`, `wait`, `kill`, `rm`). Verify `herdr-app ls` and `hc ls --json` succeed before dispatching. Never fall back to `herdr` TUI commands inside Herdr GUI.
+- **Herdr GUI (primary):** `HC_TERMINAL_ID` is set. Use `herdr-app` for window layout (`space.new`, `tab.new`, `pane.split`, `pane.rename`, `space.close`) and `hc` for terminal lifecycle and messaging (`run`, `ls`, `get`, `read`, `send`, `keys`, `wait`, `kill`, `rm`). Verify `herdr-app ls` and `hc ls --json` succeed before dispatching. Write paths in `herdr-app` JSON arguments with forward slashes (`C:/Users/...`); backslash paths fail with `invalid escape` when sent from Git Bash. Never fall back to `herdr` TUI commands inside Herdr GUI.
 - **Herdr TUI (fallback):** `HC_TERMINAL_ID` is unset and `HERDR_ENV=1`. Use `herdr` CLI (`herdr worktree`, `herdr tab`, `herdr pane`, `herdr agent`).
 
 Discover the primary checkout root (`git rev-parse --show-toplevel`), current branch, resolved `delivery_mode` (`"local"` or `"pr"`), pinned `baseSha` (`git rev-parse HEAD` after any `In Progress` card commit in `local` mode, or `git rev-parse "origin/$primary_branch"` after `git fetch` in `pr` mode), and absolute Git common directory:
@@ -38,7 +38,7 @@ When at least one eligible or resumable task exists for the run, open or reuse t
 
 - **Herdr GUI (`backend == "gui"`):**
   1. Check whether `status_terminal_id` in `session.json` is still alive (`hc get "$status_terminal_id" --json`).
-  2. Otherwise locate the Runner's pane ID from `herdr-app ls` (matching `$HC_TERMINAL_ID`) and split right (`direction: "right"`, or `"down"` if the Runner pane is too narrow) with an interactive shell (`["powershell", "-NoLogo"]` on Windows, `["sh"]` on POSIX). Note: `pane.split` inherits the target pane's folder and does not accept a `folder` argument; on Windows PowerShell, invoke `herdr-app do ...` without capturing stdout into a pipeline variable to avoid Rust `os error 232` pipe-close panics:
+  2. Otherwise locate the Runner's pane ID with `python run_state.py pane "$HC_TERMINAL_ID"` and split right (`direction: "right"`, or `"down"` if the Runner pane is too narrow) with an interactive shell (`["powershell", "-NoLogo"]` on Windows, `["sh"]` on POSIX). Note: `pane.split` inherits the target pane's folder and does not accept a `folder` argument; on Windows PowerShell, invoke `herdr-app do ...` without capturing stdout into a pipeline variable to avoid Rust `os error 232` pipe-close panics:
      ```sh
      herdr-app do pane.split '{"direction":"right","pane":"<runner_pane_id>","argv":[...]}'
      ```
@@ -60,6 +60,7 @@ python run_state.py start backend=gui delivery_mode=pr mode=auto review_mode=def
 python run_state.py set TASK-12 phase=implementing worker_harness=agy worker_model=<model> worker_effort=high worktree_path=<path>
 python run_state.py session base_sha=<sha> 'skipped=["TASK-13: blocked by TASK-12"]'
 python run_state.py render
+python run_state.py pane <terminal-id>   # Herdr GUI pane hosting a terminal
 ```
 
 `start` opens a new invocation: it resets `session.json` (keeping the Status Pane IDs) with an empty `tasks` list, so `status.md` shows only tasks touched by this invocation through `set`. History from earlier invocations stays in each `<task-id>/summary.md` and `run.json`. Set `round` on review transitions, `notes` for the next action, and `approval_reason` when a task needs `approve`; the script renders the header, Queue Status table, Awaiting Human Approval, Needs Attention, and Skipped & Deferred sections from those fields.
@@ -80,7 +81,7 @@ python run_state.py render
    ```sh
    herdr-app do space.new '{"name":"<task-id>","folder":"<worktree_path>","tab":"<task-id>","argv":[...],"focus":false}'
    ```
-   Read `space_id` (`space`), `tab_id` (`tab`), `worker_pane_id` (`pane`), and `worker_terminal_id` (`terminal`) from the JSON response and confirm via `herdr-app ls`.
+   Read `space_id` (`space`), `tab_id` (`tab`), and `worker_terminal_id` (`terminal`) from the JSON response. The response carries no pane ID: resolve `worker_pane_id` with `python run_state.py pane "$worker_terminal_id"`.
 4. Wait for the Worker to become `idle`, then deliver `$worker_prompt` safely:
    - Wait via `hc wait "$worker_terminal_id"` or poll `hc get "$worker_terminal_id" --json` until `status.state == "idle"`. If `status.state == "blocked"` on a workspace trust prompt (such as `agy` asking `"Trust this folder?"`), confirm it with `hc keys "$worker_terminal_id" enter` and keep waiting for `idle` (abort if `state == "finished"` or `status.state == "error"`, or another unexpected block).
    - If the Worker harness needs an interactive post-start command (such as `kimi` `/effort <level>`), send it first and wait for `idle` again.
@@ -174,7 +175,7 @@ On `pass` (and finished CI check in `pr` mode), `escalated`, OR verified `ready`
      ```
      Note: on Windows PowerShell, invoke `herdr-app do ...` without assigning stdout to a pipeline variable (avoids Rust `os error 232` pipe-close panics), and confirm via `herdr-app ls` if a response is lost before retrying. Launch the best available Markdown viewer inside `argv` so the pane stays open and readable without external installs:
      - Prefer `glow "<summary_path>"` if `glow` is installed (avoid `glow -p`, which opens an interactive pager), else `bat --paging=never --language=markdown "<summary_path>"` if `bat` is installed, else print the file directly and keep the shell open (`["powershell", "-NoExit", "-NoLogo", "-Command", "Get-Content -Raw '<summary_path>'"]` on Windows, or `["sh", "-lc", "cat '<summary_path>'; exec sh"]` on POSIX).
-   - Read `summary_tab_id` (`tab`), `summary_pane_id` (`pane`), and `summary_terminal_id` (`terminal`) from the JSON response.
+   - Read `summary_tab_id` (`tab`) and `summary_terminal_id` (`terminal`) from the JSON response, then resolve `summary_pane_id` with `python run_state.py pane "$summary_terminal_id"` (`tab.new` returns no pane ID).
    - Rename the pane to match the tab: `herdr-app do pane.rename '{"pane":"<summary_pane_id>","name":"summary-<task-id>"}'`.
    - Save `summary_tab_id`, `summary_pane_id`, `summary_terminal_id`, `approval_gate`, and `approval_reason` in `run.json`, refresh `status.md`, redraw the Runner's **Status Pane**, and notify the user explicitly in Runner chat (`TASK-12` needs `approve TASK-12` + reason + PR link if `pr` mode + `summary-TASK-12`).
 
