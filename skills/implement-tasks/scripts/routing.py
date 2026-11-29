@@ -123,7 +123,7 @@ def validate(config):
             require(isinstance(candidate, dict) and line(candidate.get('harness'))
                     and 'model' in candidate and model_id(candidate['model'])
                     and (candidate['harness'], candidate['model']) in pool and candidate.get('effort') in EFFORTS
-                    and candidate.get('role', 'both') in ROLES,
+                    and candidate.get('role', 'both') in ROLES and type(candidate.get('active', True)) is bool,
                     'Each candidate needs a pool model, supported effort, and eligible role.')
             entry = pool[candidate['harness'], candidate['model']]
             require(candidate['effort'] in model_efforts(entry),
@@ -166,11 +166,16 @@ def warnings(config):
         if rule['description'].strip() in samples:
             found.append(f'Rule {name!r} keeps the sample description. The Runner picks rules by description,'
                          " so describe this project's tasks.")
-        for index, candidate in enumerate(rule['candidates']):
+        for part in ROLES[1:]:
+            fits = [row for row in rule['candidates'] if row.get('role', 'both') in ('both', part)]
+            if fits and not any(row.get('active', True) for row in fits):
+                found.append(f'Rule {name!r} has no active {part} candidate left, so its tasks stay queued.')
+        live = [row for row in rule['candidates'] if row.get('active', True)]
+        for index, candidate in enumerate(live):
             role = candidate.get('role', 'both')
             dead = [part for part in ROLES[1:] if role in ('both', part) and any(
                 pair(earlier) == pair(candidate) and earlier.get('role', 'both') in ('both', part)
-                for earlier in rule['candidates'][:index])]
+                for earlier in live[:index])]
             if dead:
                 found.append(f"Rule {name!r}: {candidate['harness']} · {model_label(candidate['model'])}"
                              f" · {candidate['effort']} is never selected as {' or '.join(dead)} because an earlier"
@@ -219,7 +224,7 @@ def markdown(config, newline):
         lines.append(f"{index}. {inline(rule['name'])} · {inline(description)} · review {review_depth(rule)}")
         lines.extend(f"   - {inline(row['harness'])} · {show_model(row['model'])} · effort {row['effort']}"
                      f"{' · escalate to ' + row['escalate_to'] if row.get('escalate_to') else ''}"
-                     f" · {row.get('role', 'both')}"
+                     f" · {row.get('role', 'both')}{'' if row.get('active', True) else ' · disabled'}"
                      for row in rule['candidates'])
         if not rule['candidates']:
             lines.append('   - No eligible candidates configured.')
@@ -260,6 +265,9 @@ def select(config, matches, role, runtime):
     eligible = [row for row in rule['candidates'] if row.get('role', 'both') in ('both', role)]
     if not eligible:
         return {**decision, 'status': 'queued', 'reason': f"Rule {rule['name']!r} has no {role}-eligible candidate."}
+    eligible = [row for row in eligible if row.get('active', True)]
+    if not eligible:
+        return {**decision, 'status': 'queued', 'reason': f"Rule {rule['name']!r} has no active {role} candidate."}
     runtime = Runtime(runtime)
     eligible, reason = runtime.candidates(eligible)
     if not eligible:

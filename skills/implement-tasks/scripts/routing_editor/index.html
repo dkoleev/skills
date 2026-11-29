@@ -93,6 +93,7 @@
   </template>
   <template id="candidate-template">
     <div class="candidate" role="group">
+      <input type="checkbox" name="active" title="Active: uncheck to skip this row without deleting it">
       <select name="model" required aria-label="Pool model"></select>
       <select name="effort" required aria-label="Reasoning effort"></select>
       <select name="escalate_to" aria-label="Worker effort from Correction Round 2" title="Worker effort from Correction Round 2"></select>

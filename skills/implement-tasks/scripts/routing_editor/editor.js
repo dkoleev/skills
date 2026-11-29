@@ -350,6 +350,15 @@ function candidateRow(rule, number, candidate, index, focus) {
     radio.checked = radio.value === candidate.role;
     radio.addEventListener('input', () => { candidate.role = radio.value; fillEscalate(); });
   }
+  const active = row.querySelector('[name="active"]');
+  active.checked = candidate.active !== false;
+  row.classList.toggle('inactive', !active.checked);
+  active.setAttribute('aria-label', `${place} active`);
+  active.addEventListener('input', () => {
+    if (active.checked) delete candidate.active;
+    else candidate.active = false;
+    renderRules(candidate);
+  });
   const move = offset => { swap(rule.candidates, index, offset); renderRules(candidate); };
   labelled(onAction(row, 'up', () => move(-1)), `Move ${place} up`).disabled = index === 0;
   labelled(onAction(row, 'down', () => move(1)), `Move ${place} down`).disabled = index === rule.candidates.length - 1;

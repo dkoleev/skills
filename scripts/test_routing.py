@@ -267,6 +267,34 @@ class RoutingWorkflow(unittest.TestCase):
         self.assertFalse(any('custom endpoint' in text for text in self.request('preview', form)['warnings']))
         self.assertFalse((ROUTING.parent / '__pycache__').exists())
 
+    def test_deactivated_candidate_is_skipped_kept_and_reloaded(self):
+        self.start_editor()
+        form = self.request('state')
+        config = form['config']
+        codex = {'harness': 'codex', 'model': 'gpt-test'}
+        config['harnesses'] = ['codex']
+        config['pool'] = [codex]
+        for rule in config['rules']:
+            rule['description'] = f"Project tasks for {rule['name']}."
+        rule = config['rules'][0]
+        rule['candidates'] = [{**codex, 'effort': 'low', 'active': False}, {**codex, 'effort': 'high'}]
+        saved = self.request('save', form)
+        form['revision'] = saved['revision']
+        self.assertIn('effort low · both · disabled', saved['markdown'])
+        self.assertNotIn('effort high · both · disabled', saved['markdown'])
+        self.assertEqual(saved['warnings'], [])
+        self.assertEqual(self.selection('worker', 1)['assignment']['effort'], 'high')
+        self.assertEqual(self.request('state')['config'], config)
+        rule['candidates'][1]['active'] = False
+        saved = self.request('save', form)
+        self.assertTrue(any('no active worker candidate' in text for text in saved['warnings']))
+        decision = self.selection('worker', 1)
+        self.assertEqual(decision['status'], 'queued')
+        self.assertIn('no active worker candidate', decision['reason'])
+        rule['candidates'][1]['active'] = 'no'
+        with self.assertRaises(HTTPError):
+            self.request('preview', form)
+
     def test_agy_catalog_merges_effort_variants(self):
         sys.path.insert(0, str(ROUTING.parent))
         from routing_catalog import merge_variants
