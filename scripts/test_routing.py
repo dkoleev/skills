@@ -160,6 +160,29 @@ class RoutingWorkflow(unittest.TestCase):
         self.assertEqual(decision['status'], 'queued')
         self.assertIn('no worker-eligible candidate', decision['reason'])
 
+    def test_review_depth_defaults_validation_markdown_and_selection(self):
+        self.start_editor()
+        form = self.request('state')
+        self.assertEqual(form['review_depths'], ['light', 'standard', 'deep'])
+        first, second = form['config']['rules']
+        self.assertEqual((first['review_depth'], second['review_depth']), ('deep', 'standard'))
+        codex = {'harness': 'codex', 'model': 'gpt-test'}
+        form['config']['harnesses'] = ['codex']
+        form['config']['pool'] = [codex]
+        first['candidates'] = second['candidates'] = [{**codex, 'effort': 'high'}]
+        del second['review_depth']
+        first['review_depth'] = 'thorough'
+        with self.assertRaises(HTTPError) as error:
+            self.request('preview', form)
+        self.assertIn('Review Depth must be one of light, standard, deep', json.load(error.exception)['error'])
+        first['review_depth'] = 'light'
+        saved = self.request('save', form)['markdown']
+        self.assertIn('· review light', saved)
+        self.assertIn('· review standard', saved)
+        self.assertEqual(self.selection('reviewer', 1)['review_depth'], 'light')
+        self.assertEqual(self.selection('worker', 2)['review_depth'], 'standard')
+        self.assertNotIn('review_depth', json.loads(self.command('rules', check=True).stdout)['rules'][1])
+
     def test_editor_rejects_padded_ids_unsupported_efforts_and_duplicates(self):
         self.start_editor()
         form = self.request('state')

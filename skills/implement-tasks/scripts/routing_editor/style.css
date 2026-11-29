@@ -103,6 +103,7 @@ button.primary #unsaved { color: var(--accent-text); }
 .as-text:hover { border-color: var(--border); }
 .as-text:focus { border-color: var(--accent); outline: none; background: var(--surface-2); }
 .rule-name { flex: 1; font-weight: 650; }
+.review-depth { display: flex; align-items: center; gap: .3rem; color: var(--muted); font-size: .85rem; }
 .rule-description { display: block; margin: 0 0 .3rem 1.6rem; width: calc(100% - 1.6rem); resize: none; field-sizing: content;
   min-height: 1.6rem; color: var(--muted); }
 .candidates, .empty-rule, .rule .link { margin-left: 1.6rem; }

@@ -34,6 +34,8 @@ HARNESS_EFFORTS = {'opencode': EFFORTS[:1]}
 DEFAULT_EFFORTS = EFFORTS[:-1]
 EFFORT_VARIANT = re.compile(r'-(?:low|medium|high|xhigh|max|ultra)$')
 ROLES = ('both', 'worker', 'reviewer')
+REVIEW_DEPTHS = ('light', 'standard', 'deep')
+DEFAULT_REVIEW_DEPTH = 'standard'
 
 
 def default_config():
@@ -45,12 +47,18 @@ def default_config():
         'rules': [
             {'name': 'High-risk / architectural',
              'description': 'Security, migrations, concurrency, and cross-cutting or high-risk changes.',
+             'review_depth': 'deep',
              'candidates': []},
             {'name': 'Typical / mechanical',
              'description': 'Routine features, bug fixes, tests, and small mechanical changes.',
+             'review_depth': DEFAULT_REVIEW_DEPTH,
              'candidates': []},
         ],
     }
+
+
+def review_depth(rule):
+    return rule.get('review_depth', DEFAULT_REVIEW_DEPTH)
 
 
 def require(condition, message):
@@ -108,6 +116,8 @@ def validate(config):
                 and all(line(part) for part in rule['description'].splitlines() if part.strip())
                 and bool(rule['description'].strip())
                 and isinstance(rule.get('candidates'), list), 'Each rule needs a name and task description.')
+        require(review_depth(rule) in REVIEW_DEPTHS,
+                f"Rule {rule['name']!r}: Review Depth must be one of {', '.join(REVIEW_DEPTHS)}.")
         seen = set()
         for candidate in rule['candidates']:
             require(isinstance(candidate, dict) and line(candidate.get('harness'))
@@ -206,7 +216,7 @@ def markdown(config, newline):
     lines.extend(['', '### Routing Rules', ''])
     for index, rule in enumerate(config['rules'], 1):
         description = ' '.join(part.strip() for part in rule['description'].splitlines() if part.strip())
-        lines.append(f"{index}. {inline(rule['name'])} · {inline(description)}")
+        lines.append(f"{index}. {inline(rule['name'])} · {inline(description)} · review {review_depth(rule)}")
         lines.extend(f"   - {inline(row['harness'])} · {show_model(row['model'])} · effort {row['effort']}"
                      f"{' · escalate to ' + row['escalate_to'] if row.get('escalate_to') else ''}"
                      f" · {row.get('role', 'both')}"
@@ -246,7 +256,7 @@ def select(config, matches, role, runtime):
     require(all(1 <= index <= len(config['rules']) for index in matches), 'Invalid routing rule position.')
     position = min(matches)
     rule = config['rules'][position - 1]
-    decision = {'rule': rule['name'], 'position': position}
+    decision = {'rule': rule['name'], 'position': position, 'review_depth': review_depth(rule)}
     eligible = [row for row in rule['candidates'] if row.get('role', 'both') in ('both', role)]
     if not eligible:
         return {**decision, 'status': 'queued', 'reason': f"Rule {rule['name']!r} has no {role}-eligible candidate."}
@@ -360,7 +370,7 @@ class Project:
         config = decode_config(config) or default_config()
         families = {entry['model']: detected_family(entry['model']) for entry in config['pool'] if entry['model']}
         return {'project': self.root.name, 'config': config, 'families': families,
-                'revision': revision, 'harnesses': HARNESSES,
+                'revision': revision, 'harnesses': HARNESSES, 'review_depths': REVIEW_DEPTHS,
                 'efforts': {harness: efforts(harness) for harness in HARNESSES},
                 'policy': self.policy.relative_to(self.root).as_posix(), 'handwritten': handwritten}
 

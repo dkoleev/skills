@@ -1,0 +1,7 @@
+interface:
+  display_name: "Task Review"
+  short_description: "Three-axis review (Spec, Standards, Correctness) of a task diff at a chosen Review Depth"
+  default_prompt: "Use $task-review to review this branch against its Backlog.md task at standard depth."
+
+policy:
+  allow_implicit_invocation: false

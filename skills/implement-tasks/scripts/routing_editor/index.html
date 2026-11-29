@@ -35,7 +35,7 @@
           <label class="toggle"><input type="checkbox" id="prefer-reviewer"> Independent Reviewer</label>
           <button type="button" id="add-rule" disabled>+ Rule</button>
         </div>
-        <p class="hint">Rules are checked top to bottom; the first rule whose description matches a task is used. Put narrower rules above broader ones. Within a rule, equal-load Candidates are ordered by remaining quota, then by fewest assignments. Independent Reviewer prefers a different Harness and Model Family than the Worker.</p>
+        <p class="hint">Rules are checked top to bottom; the first rule whose description matches a task is used. Put narrower rules above broader ones. Within a rule, equal-load Candidates are ordered by remaining quota, then by fewest assignments. Independent Reviewer prefers a different Harness and Model Family than the Worker. Review Depth sets how far the Reviewer reads: light checks the diff, standard adds direct callers and the correctness axis, deep traces the full flow.</p>
         <ul id="warnings" class="warnings" aria-label="Warnings" hidden></ul>
         <div id="rules"></div>
       </main>
@@ -78,6 +78,7 @@
       <div class="rule-head">
         <span class="rule-number"></span>
         <input name="name" class="as-text rule-name" required aria-label="Rule name" placeholder="Rule name">
+        <label class="review-depth">Review <select name="review_depth" aria-label="Review Depth" title="Review Depth for this rule's Reviewer"></select></label>
         <div class="row-actions">
           <button type="button" class="icon" data-action="up">↑</button>
           <button type="button" class="icon" data-action="down">↓</button>

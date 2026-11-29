@@ -60,6 +60,10 @@ _Avoid_: Status Pane, report tab, output window
 The post-implementation checkpoint after a Worker's verified `ready` report that decides whether to launch an independent Reviewer or skip review for a trivial mechanical diff or under `--no-review`.
 _Avoid_: Approval Gate, skip check, complexity check
 
+**Review Depth**:
+The reading scope and correctness checks a Reviewer applies to one task (`light`, `standard`, or `deep`), set per **Routing Rule** and raised, never lowered, for risky diffs.
+_Avoid_: Review level, review intensity, review tier
+
 **Approval Gate**:
 The policy checkpoint after review (or after Worker verification when review is skipped), and following green PR checks in PR delivery mode, that determines whether a verified change may integrate automatically under project rules or must pause for explicit human approval.
 _Avoid_: Merge check, risk flag, review gate

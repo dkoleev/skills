@@ -369,6 +369,9 @@ function renderRules(focus) {
     panel.querySelector('.rule-number').textContent = number;
     const name = connectField(panel, rule, 'name');
     connectField(panel, rule, 'description');
+    rule.review_depth ??= 'standard';
+    options(panel.querySelector('[name="review_depth"]'), state.review_depths);
+    connectField(panel, rule, 'review_depth');
     labelled(onAction(panel, 'up', () => { swap(state.config.rules, position, -1); renderRules(rule); }),
       `Move rule ${number} up`).disabled = position === 0;
     labelled(onAction(panel, 'down', () => { swap(state.config.rules, position, 1); renderRules(rule); }),
@@ -496,7 +499,7 @@ projectNotes.addEventListener('input', () => {
 });
 preferReviewer.addEventListener('input', () => { state.config.prefer_independent_reviewer = preferReviewer.checked; });
 addRule.addEventListener('click', () => {
-  const rule = {name: '', description: '', candidates: []};
+  const rule = {name: '', description: '', review_depth: 'standard', candidates: []};
   state.config.rules.push(rule);
   renderRules(rule);
 });
