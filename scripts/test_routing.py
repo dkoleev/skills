@@ -349,6 +349,29 @@ class RoutingWorkflow(unittest.TestCase):
         self.assertEqual(merge_variants(rows), {'gemini-x': ['high', 'low'], 'orchestrator': None,
                                                 'oss': ['medium'], 'odd-name': None})
 
+    def test_pi_catalog_reads_efforts_from_the_thinking_column(self):
+        sys.path.insert(0, str(ROUTING.parent))
+        from routing_catalog import pi_models
+        table = ['provider  model              context  max-out  thinking  images',
+                 'ollama    qwen3.5:9b-64k     65.5K    16.4K    no        no',
+                 'zai       glm-5.2-highspeed  1M       131.1K   yes       no',
+                 'zai       glm-5.3-flash      1M       131.1K   yes       yes',
+                 'zai       glm-5.4            1M       131.1K   yes       yes']
+        self.assertEqual(pi_models(table),
+                         {'ollama/qwen3.5:9b-64k': None, 'zai/glm-5.2-highspeed': ['low', 'medium', 'high', 'xhigh', 'max'],
+                          'zai/glm-5.3-flash': ['low', 'medium', 'high', 'xhigh', 'max'],
+                          'zai/glm-5.4': ['low', 'medium', 'high', 'xhigh', 'max']})
+        wider = ['provider   model        context  max-out  thinking  images',
+                 'anthropic  claude-x-17  200K     131.1K   yes       no',
+                 'ollama     qwen3.5:9b   65.5K    16.4K    no        no',
+                 '',
+                 'zai        glm-5.3      1M       131.1K   yes       no']
+        self.assertEqual(pi_models(wider),
+                         {'anthropic/claude-x-17': ['low', 'medium', 'high', 'xhigh', 'max'],
+                          'ollama/qwen3.5:9b': None, 'zai/glm-5.3': ['low', 'medium', 'high', 'xhigh', 'max']})
+        with self.assertRaises(ValueError):
+            pi_models(['No models available. Use /login to log into a provider via OAuth or API key.'])
+
     def test_pool_supports_catalog_custom_and_default_models(self):
         self.start_editor()
         form = self.request('state')

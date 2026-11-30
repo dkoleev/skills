@@ -12,11 +12,15 @@ COMMANDS = {
     'kimi': ('provider', 'list', '--json'),
     'opencode': ('models',),
     'crush': ('models',),
+    'pi': ('--list-models',),
 }
 
 EFFORTS = ('default', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra')
 # Opus 5.5, Sonnet 5.5, and Haiku 5.5 behind the Claude Code aliases all accept these.
 CLAUDE_EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max')
+# The pi --thinking vocabulary (off, minimal, low, medium, high, xhigh, max) meets the routing efforts here.
+PI_EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max')
+PI_COLUMNS = ('provider', 'model', 'context', 'max-out', 'thinking', 'images')
 EFFORT_NAME = re.compile(r'\((low|medium|high|xhigh|max|ultra)\)$', re.IGNORECASE)
 
 FAMILIES = {
@@ -62,6 +66,28 @@ def known_efforts(levels):
     return efforts or None
 
 
+def pi_models(rows):
+    """Fold `pi --list-models` rows into `provider/id` IDs with the efforts their thinking column allows."""
+    for position, row in enumerate(rows):
+        if row.split() == list(PI_COLUMNS):
+            break
+    else:
+        raise ValueError('pi printed no model table.')
+    starts = []
+    cursor = 0
+    for column in PI_COLUMNS:
+        cursor = row.index(column, cursor)
+        starts.append(cursor)
+        cursor += len(column)
+    models = {}
+    for line in rows[position + 1:]:
+        cells = [line[start:stop].strip() for start, stop in zip(starts, [*starts[1:], None])]
+        provider, model, _, _, thinking, _ = cells
+        if provider and model:
+            models[f'{provider}/{model}'] = list(PI_EFFORTS) if thinking.casefold() == 'yes' else None
+    return models
+
+
 def catalog(harness, root):
     """Return {model ID: supported efforts, or None when the catalog does not say}."""
     if harness == 'claude':
@@ -82,6 +108,8 @@ def catalog(harness, root):
         elif harness == 'agy':
             models = {model: efforts and known_efforts(efforts)
                       for model, efforts in merge_variants(result.stdout.splitlines()).items()}
+        elif harness == 'pi':
+            models = pi_models(result.stdout.splitlines())
         else:
             models = dict.fromkeys(row for row in result.stdout.splitlines() if re.fullmatch(r'[^/\s]+/\S+', row))
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
