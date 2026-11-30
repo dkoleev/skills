@@ -85,21 +85,14 @@ python run_state.py pane <terminal-id>   # Herdr GUI pane hosting a terminal
 4. Wait for the Worker to become ready, then deliver `$worker_prompt` through the [prompt delivery check](#prompt-delivery-check):
    - Wait via `hc wait "$worker_terminal_id"` or poll `hc get "$worker_terminal_id" --json` until `status.state` is a ready state: `"idle"`, or `"done"` after a finished turn. If `status.state == "blocked"` on a workspace trust prompt (such as `agy` asking `"Trust this folder?"`), confirm it with `hc keys "$worker_terminal_id" enter` and keep waiting (abort if `state == "finished"` or `status.state == "error"`, or another unexpected block).
    - If the Worker harness needs an interactive post-start command (such as `kimi` `/effort <level>`), send it first and wait for `idle` again.
-   - Compose the full `$worker_prompt` (below) into a file and deliver a short pointer with the delivery script — never paste the whole prompt, because large pastes collapse into an unsent `[Pasted Content]` block in Codex and Claude Code:
+   - Render the full `$worker_prompt` (below) into a file and deliver a short pointer with the delivery script — never paste the whole prompt, because large pastes collapse into an unsent `[Pasted Content]` block in Codex and Claude Code:
      ```sh
      python "<implement-tasks skill directory>/scripts/deliver.py" "$worker_terminal_id" \
-       --prompt-file <prompt-file> --dest-dir "$worktree_path/.implement-tasks/$task_id" --name prompt.md
+       --prompt-file "$(python "<implement-tasks skill directory>/scripts/render_prompt.py" worker "$task_id")" \n       --dest-dir "$worktree_path/.implement-tasks/$task_id" --name prompt.md
      ```
    - For slow commands or waiting on Workers, use `hc wait` (`hc wait "$worker_terminal_id"` or `hc wait --children any`) rather than `sleep` loops.
 
-Include in `$worker_prompt`:
-- Absolute `$worktree_path`, `$task_branch`, `$base_sha`, and `$impl_token`
-- Full task description, acceptance criteria, and absolute paths to relevant spec/doc files in the primary checkout
-- Project rules and context pointers from `AGENTS.md` / `CLAUDE.md` (conflict surfaces, shared-resource locks, topic `.claude/rules/*.md` paths, test/screenshot commands), plus pointers to `GLOSSARY.md`, `docs/adr/`, `.agents/skills/tdd/SKILL.md` (red-before-green tests strictly at public module seams), and `.agents/skills/pr/SKILL.md` (when present in the repo)
-- Ephemeral artifact directory: `$worktree_path/.implement-tasks/$task_id/`
-- Runner terminal handle (`$runner_terminal_id`, i.e., `$HC_TERMINAL_ID`) and Reviewer handle once started
-- The **Mandatory prompt guardrails** from [harness routing](harnesses.md#mandatory-prompt-guardrails)
-- Required final completion line contract
+Render `$worker_prompt` with the [prompt renderer](#render-prompts-from-templates) (`render_prompt.py worker <task-id>`); never write it by hand.
 
 Wait for the Worker's final `ready` report with matching task ID and `$impl_token`. Treat progress updates, intermediate commits, or a settled pane state (`idle`/`done`, especially for `agy` and `grok`) as still in progress. Verify that `git -C "$worktree_path" rev-parse HEAD` matches the reported SHA and `git -C "$worktree_path" status --porcelain` is clean (if the Worker could not commit due to a local hook/restriction, inspect and commit in `$worktree_path` as Runner before starting review).
 
@@ -120,7 +113,7 @@ If `pane.split` opens a plain interactive shell instead of launching `argv`, sen
 
 Resolve `$review_depth` before sending the prompt: take `review_depth` from the Reviewer `select` decision ([structured routing](harnesses.md#structured-project-routing)), or `standard` under prose routing. Review Depth `none` is never raised and skips review before this step, even for risky diffs. Otherwise raise it to `deep` when the verified diff hits a sensitive path or require-approve rule in `.agents/implement-tasks-auto-merge.md`, changes a public module interface or cross-module seam, or touches security, persistence, or concurrency code. The Runner never lowers it. Record `review_depth` (and `review_depth_reason` when raised) in `run.json`.
 
-Pass the Reviewer `$base_sha`, `$submitted_sha`, task and acceptance criteria, verification evidence, `$worker_terminal_id` (`$worker_name`), `$worker_pane_id`, `$runner_terminal_id`, `$review_token`, `$review_depth`, `<repo-root>/.agents/implement-tasks-auto-merge.md` (if present), the review protocol (`.agents/skills/task-review/SKILL.md` when present, otherwise the built-in three-axis protocol in the review loop below), `$worktree_path/.implement-tasks/$task_id/review-state.json`, and the mandatory prompt guardrails.
+Record `submitted_sha`, `review_token`, `review_depth`, `worker_name`, `worker_terminal_id`, and `worker_pane_id` in `run.json`, then render `$review_prompt` with `render_prompt.py reviewer <task-id>`. It carries the task, the pointer to the Worker's `ready-report.md`, the review protocol pointer, and the guardrails. Pass `runner_notes=` only for facts the Reviewer cannot see in the worktree (such as a verification gap); never pass suspected bugs or review hints, which prime the Reviewer toward findings on unreachable inputs.
 
 ### Run the review loop (GUI & TUI)
 
@@ -149,14 +142,14 @@ When the Runner verifies an `escalated` Reviewer report, record `phase=escalated
 
 When `delivery_mode == "pr"`, once a task reaches `verdict=pass` (or verified `ready` with `review_skipped == true`):
 
-1. Runner generates a fresh `$ship_token`, records `ship_token` and `phase: "publishing_pr"` in `run.json`, and delivers the handoff to the Worker through the [prompt delivery check](#prompt-delivery-check) (`--message`):
+1. Runner generates a fresh `$ship_token`, records `ship_token` and `phase: "publishing_pr"` in `run.json`, renders the handoff with `render_prompt.py ship_pr <task-id>`, and delivers it to the Worker through the [prompt delivery check](#prompt-delivery-check) (`--prompt-file ... --name ship-pr.md`). It opens with:
    `SHIP_PR task=<task-id> token=<ship-token> base=<primary_branch>`
    The handoff instructs the Worker to push `git push -u origin HEAD:<task_branch>`, open (or update if a PR already exists for `<task_branch>`) a GitHub PR via `gh pr create --base <primary_branch> --head <task_branch>` using `.agents/skills/pr/SKILL.md` (when present) and `GLOSSARY.md` terms, and reply with:
    `IMPLEMENT_TASKS_REPORT task=<task-id> token=<ship-token> role=worker verdict=pr_open sha=<head-sha> pr=<pr-url> approval=none`
 2. Runner parses `pr_url`, resolves `pr_number` (`gh pr view <pr-url> --json number,headRefOid`), verifies `headRefOid` matches the approved commit SHA, stores `pr_url`, `pr_number`, and `ci_status: "running"` in `run.json`, and updates `status.md`.
 3. Runner monitors PR checks via `gh pr checks <pr-url> --watch` (handling zero configured checks cleanly as `ci_status: "no-checks"`).
    - **If checks pass (`ci_status: "pass"` or `"no-checks"`):** proceed to **Archive evidence and open the Summary Pane**.
-   - **If any check fails (`ci_status: "fail"`):** extract failing run logs (`gh run list --branch <task_branch> --limit 5 --json databaseId,conclusion` + `gh run view <run-id> --log-failed`), save them under `<worktree_path>/.implement-tasks/<task-id>/`, and deliver a short pointer to the Worker in `<worktree_path>` through the [prompt delivery check](#prompt-delivery-check) so it can fix, commit, re-verify locally, and push `<task_branch>` (after a quick delta check with Reviewer for non-trivial code fixes when review ran, staying within the 5-round cap). If the 5-round cap is reached or CI keeps failing on environment/infrastructure issues, treat as `needs attention` / `approval=human` and open `summary-<task-id>`.
+   - **If any check fails (`ci_status: "fail"`):** extract failing run logs (`gh run list --branch <task_branch> --limit 5 --json databaseId,conclusion` + `gh run view <run-id> --log-failed`), save them as `<worktree_path>/.implement-tasks/<task-id>/ci-failure.log` (with `pr_url` recorded in `run.json`), render the feedback with `render_prompt.py ci_failure <task-id>`, and deliver it to the Worker in `<worktree_path>` through the [prompt delivery check](#prompt-delivery-check) so it can fix, commit, re-verify locally, and push `<task_branch>` (after a quick delta check with Reviewer for non-trivial code fixes when review ran, staying within the 5-round cap). If the 5-round cap is reached or CI keeps failing on environment/infrastructure issues, treat as `needs attention` / `approval=human` and open `summary-<task-id>`.
 
 ### Archive evidence and open the Summary Pane (GUI)
 
@@ -184,12 +177,22 @@ On `pass` (and finished CI check in `pr` mode), `escalated`, OR verified `ready`
    - Rename the pane to match the tab: `herdr-app do pane.rename '{"pane":"<summary_pane_id>","name":"summary-<task-id>"}'`.
    - Save `summary_tab_id`, `summary_pane_id`, `summary_terminal_id`, `approval_gate`, and `approval_reason` in `run.json`, refresh `status.md`, redraw the Runner's **Status Pane**, and notify the user explicitly in Runner chat (`TASK-12` needs `approve TASK-12` + reason + PR link if `pr` mode + `summary-TASK-12`).
 
+## Render prompts from templates
+
+The Runner never writes prompt prose. Every Worker, Reviewer, `SHIP_PR`, and CI-failure prompt is rendered from the skill's [`templates/`](../templates/) by `<implement-tasks skill directory>/scripts/render_prompt.py` (stdlib Python 3.10+), run from the primary checkout after `run_state.py set` has recorded the values the template needs:
+
+```sh
+python render_prompt.py <worker|reviewer|ship_pr|ci_failure> <task-id> [runner_notes="<facts only>"]
+```
+
+It merges `session.json`, the task's `run.json`, the Backlog task card (`backlog task view <task-id> --json`: title, description, acceptance criteria, linked documents), and `$HC_TERMINAL_ID` as the Runner terminal (pass `runner_terminal_id=<name>` under Herdr TUI), inserts the [guardrails](../templates/guardrails.md) into Worker and Reviewer prompts, writes `<git-common-dir>/implement-tasks/<task-id>/<template>-prompt.md`, and prints its path for `deliver.py --prompt-file`. A placeholder with no value stops rendering with an error naming it: record the missing field with `run_state.py set` and render again. `key=value` arguments override any value; use them only for `runner_notes`, which holds facts such as verification gaps, never suspected bugs. Covered by `scripts/test_render_prompt.py`.
+
 ## Prompt delivery check
 
 Every Runner prompt delivery to an agent terminal (Worker prompt, Reviewer prompt, `SHIP_PR`, CI-failure and correction feedback) in Herdr GUI goes through `<implement-tasks skill directory>/scripts/deliver.py` (stdlib Python 3.10+; resolve it relative to `SKILL.md`). It replaces raw `hc send` for prompts because a pasted prompt sometimes lands in the input box but is never submitted (Codex and Claude Code show an unsent `[Pasted Content]` block), and `hc send --if idle` right after launch can fail with `status_mismatch` while the freshly launched agent flips to `working` during startup.
 
 - **Stable ready state first:** the script polls `hc get <terminal> --json` and only sends once `status.state` is a ready state — `idle`, or `done` (hc reports `done` after a finished turn) — on two consecutive polls, so a still-settling agent cannot swallow the prompt or trigger a `status_mismatch` drop.
-- **Short pointer, not a paste:** with `--prompt-file <file> --dest-dir <worktree>/.implement-tasks/<task-id> [--name <file>]` it copies the full prompt into the task's artifacts directory and sends only `Read and follow <prompt-file>`; with `--message "<text>"` it delivers a short one-line message directly (`SHIP_PR`, correction pointers). Long feedback such as CI failure logs is written to the artifacts directory and delivered as a pointer, never pasted.
+- **Short pointer, not a paste:** with `--prompt-file <file> --dest-dir <worktree>/.implement-tasks/<task-id> [--name <file>]` it copies the full prompt into the task's artifacts directory and sends only `Read and follow <prompt-file>`; with `--message "<text>"` it delivers a short one-line message directly (correction pointers). Long feedback such as CI failure logs is written to the artifacts directory and delivered as a pointer, never pasted.
 - **Verified submission:** it sends with `hc send --if idle` when the ready state was `idle`, and plain `hc send` when it was `done` (`--if` accepts only `idle`/`working`). Then it polls until `status.state` turns `working` or the `turn` counter increments — from `done` the turn counter is the main signal. If the status stays ready, it reads the screen via `hc read --lines 40 --json` and, when the message (or a `[Pasted Content]` block) is sitting unsent in the input box, submits it with `hc keys <terminal> enter` — the message itself is never re-pasted.
 - **Bounded give-up:** every wait and retry is bounded. On failure it prints a JSON result (`outcome`: `submitted`, `busy`, `unsent`, `unverified`, `blocked`, `gone`, or `error`) and exits non-zero; the Runner then inspects the pane manually (`hc read`, `hc get`) and decides — confirm a dialog and re-run, `hc wait` for a busy agent, or submit the leftover input by hand.
 
