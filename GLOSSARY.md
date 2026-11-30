@@ -20,6 +20,10 @@ _Avoid_: Launch note
 A **Harness Pool** combination listed in a **Routing Rule**, with its own reasoning effort and the roles (**Worker**, **Reviewer**, or both) it may fill.
 _Avoid_: Option, slot, route entry
 
+**Assignment**:
+The **Candidate** chosen to fill one role (**Worker** or **Reviewer**) for one task.
+_Avoid_: Allocation, pick, dispatch
+
 **Launch Note**:
 A project-wide or per-**Harness** instruction for how the **Runner** starts an agent, such as a shell profile or custom endpoint.
 _Avoid_: Launch config, prompt note

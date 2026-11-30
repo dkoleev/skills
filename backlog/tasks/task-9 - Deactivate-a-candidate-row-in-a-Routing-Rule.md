@@ -1,16 +1,16 @@
 ---
 id: TASK-9
 title: Deactivate a candidate row in a Routing Rule
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-29T17:08:15Z'
-updated_date: '2026-11-29T17:09:58Z'
+updated_date: '2026-11-29T17:15:41Z'
 labels:
   - ready-for-agent
 dependencies: []
 type: feature
-ordinal: 15000
+ordinal: 500
 ---
 
 ## Description
