@@ -31,7 +31,11 @@ After verifying the Worker's final `ready` report (matching token, clean worktre
    - Does **not** bypass verification or the **Approval Gate**: the Runner still inspects `git diff "$base_sha...$submitted_sha"`, checks verification outcomes and gaps, enforces `.agents/implement-tasks-auto-merge.md` (including startup onboarding when not running with `--handle`), and decides `approval=auto` or `approval=human` alone.
    - Can be combined with `--handle` (`--no-review --handle`) to skip peer review on all tasks while pausing every task for manual `approve <task-id>`.
 
-2. **Automatic trivial-task skip (default review mode, including under `--handle`):**
+2. **Routing Rule Review Depth `none` (any review mode, including under `--handle`):**
+   - When the matched Routing Rule has Review Depth `none`, skip launching a Reviewer (`review_skipped: true`, `review_skip_reason: "review-depth-none: <rule name>"`). No Reviewer Assignment is resolved.
+   - Absolute: the Runner never raises it for risky diffs. Verification and the **Approval Gate** still apply, so the Runner decides `approval=auto` or `approval=human` alone, and `--handle` still pauses for manual approval.
+
+3. **Automatic trivial-task skip (default review mode, including under `--handle`):**
    - Evaluated **post-diff** against the **actual** `git diff "$base_sha...$submitted_sha"` (`--stat` and changed hunks), never solely from the upfront task card description.
    - Skip launching a Reviewer (`review_skipped: true`, `review_skip_reason: "trivial: <concise reason>"`) ONLY when **all** of the following built-in baseline criteria hold (as refined by any optional `## Skip Review (Trivial Tasks)` section in `.agents/implement-tasks-auto-merge.md`):
      - **Complexity is `mechanical`** (never `typical` or `high-risk/architectural`).

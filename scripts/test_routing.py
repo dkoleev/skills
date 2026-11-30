@@ -163,7 +163,7 @@ class RoutingWorkflow(unittest.TestCase):
     def test_review_depth_defaults_validation_markdown_and_selection(self):
         self.start_editor()
         form = self.request('state')
-        self.assertEqual(form['review_depths'], ['light', 'standard', 'deep'])
+        self.assertEqual(form['review_depths'], ['none', 'light', 'standard', 'deep'])
         first, second = form['config']['rules']
         self.assertEqual((first['review_depth'], second['review_depth']), ('deep', 'standard'))
         codex = {'harness': 'codex', 'model': 'gpt-test'}
@@ -174,7 +174,7 @@ class RoutingWorkflow(unittest.TestCase):
         first['review_depth'] = 'thorough'
         with self.assertRaises(HTTPError) as error:
             self.request('preview', form)
-        self.assertIn('Review Depth must be one of light, standard, deep', json.load(error.exception)['error'])
+        self.assertIn('Review Depth must be one of none, light, standard, deep', json.load(error.exception)['error'])
         first['review_depth'] = 'light'
         saved = self.request('save', form)['markdown']
         self.assertIn('· review light', saved)
@@ -182,6 +182,24 @@ class RoutingWorkflow(unittest.TestCase):
         self.assertEqual(self.selection('reviewer', 1)['review_depth'], 'light')
         self.assertEqual(self.selection('worker', 2)['review_depth'], 'standard')
         self.assertNotIn('review_depth', json.loads(self.command('rules', check=True).stdout)['rules'][1])
+
+    def test_review_depth_none_needs_no_reviewer(self):
+        self.start_editor()
+        form = self.request('state')
+        codex = {'harness': 'codex', 'model': 'gpt-test'}
+        form['config']['harnesses'] = ['codex']
+        form['config']['pool'] = [codex]
+        first, second = form['config']['rules']
+        first['review_depth'] = 'none'
+        first['candidates'] = [{**codex, 'effort': 'high', 'role': 'worker'}]
+        second['candidates'] = []
+        saved = self.request('save', form)
+        self.assertIn('· review none', saved['markdown'])
+        self.assertFalse(any('reviewer' in text for text in saved['warnings']))
+        decision = self.selection('reviewer', 1)
+        self.assertEqual((decision['status'], decision['review_depth']), ('skipped', 'none'))
+        self.assertNotIn('assignment', decision)
+        self.assertEqual(self.selection('worker', 1)['status'], 'selected')
 
     def test_editor_rejects_padded_ids_unsupported_efforts_and_duplicates(self):
         self.start_editor()

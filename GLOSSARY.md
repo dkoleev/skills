@@ -61,11 +61,11 @@ A dedicated full-width pane opened in an adjacent tab inside a task's space/work
 _Avoid_: Status Pane, report tab, output window
 
 **Review Gate**:
-The post-implementation checkpoint after a Worker's verified `ready` report that decides whether to launch an independent Reviewer or skip review for a trivial mechanical diff or under `--no-review`.
+The post-implementation checkpoint after a Worker's verified `ready` report that decides whether to launch an independent Reviewer or skip review for a trivial mechanical diff, under `--no-review`, or because the matched **Routing Rule** has **Review Depth** `none`.
 _Avoid_: Approval Gate, skip check, complexity check
 
 **Review Depth**:
-The reading scope and correctness checks a Reviewer applies to one task (`light`, `standard`, or `deep`), set per **Routing Rule** and raised, never lowered, for risky diffs.
+The reading scope and correctness checks a Reviewer applies to one task (`light`, `standard`, or `deep`), set per **Routing Rule** and raised, never lowered, for risky diffs. The value `none` means no **Reviewer** is launched for tasks matched by that rule, and risky diffs do not raise it.
 _Avoid_: Review level, review intensity, review tier
 
 **Approval Gate**:

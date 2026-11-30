@@ -35,7 +35,7 @@ HARNESS_EFFORTS = {'opencode': EFFORTS[:1]}
 DEFAULT_EFFORTS = EFFORTS[:-1]
 EFFORT_VARIANT = re.compile(r'-(?:low|medium|high|xhigh|max|ultra)$')
 ROLES = ('both', 'worker', 'reviewer')
-REVIEW_DEPTHS = ('light', 'standard', 'deep')
+REVIEW_DEPTHS = ('none', 'light', 'standard', 'deep')
 DEFAULT_REVIEW_DEPTH = 'standard'
 HISTORY_DAYS = 7
 
@@ -169,6 +169,8 @@ def warnings(config):
             found.append(f'Rule {name!r} keeps the sample description. The Runner picks rules by description,'
                          " so describe this project's tasks.")
         for part in ROLES[1:]:
+            if part == 'reviewer' and review_depth(rule) == 'none':
+                continue
             fits = [row for row in rule['candidates'] if row.get('role', 'both') in ('both', part)]
             if fits and not any(row.get('active', True) for row in fits):
                 found.append(f'Rule {name!r} has no active {part} candidate left, so its tasks stay queued.')
@@ -284,6 +286,8 @@ def select(config, matches, role, runtime, history=()):
     position = min(matches)
     rule = config['rules'][position - 1]
     decision = {'rule': rule['name'], 'position': position, 'review_depth': review_depth(rule)}
+    if role == 'reviewer' and decision['review_depth'] == 'none':
+        return {**decision, 'status': 'skipped', 'reason': f"Rule {rule['name']!r} has Review Depth none."}
     eligible = [row for row in rule['candidates'] if row.get('role', 'both') in ('both', role)]
     if not eligible:
         return {**decision, 'status': 'queued', 'reason': f"Rule {rule['name']!r} has no {role}-eligible candidate."}
