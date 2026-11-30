@@ -9,7 +9,7 @@ import os
 import subprocess
 import sys
 import tempfile
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -151,7 +151,13 @@ def main(argv=None):
         write(session_path, {**read(session_path), **parse_pairs(args.pairs)})
     elif args.command == 'set':
         run_path = base / args.task_id / 'run.json'
-        write(run_path, {**read(run_path), **parse_pairs(args.pairs), 'task_id': args.task_id})
+        old = read(run_path)
+        new = {**old, **parse_pairs(args.pairs), 'task_id': args.task_id}
+        now = datetime.now(timezone.utc).isoformat()
+        for prefix in ('worker', 'reviewer'):
+            if any(new.get(f'{prefix}_{key}') != old.get(f'{prefix}_{key}') for key in ('harness', 'model')):
+                new[f'{prefix}_assigned_at'] = now
+        write(run_path, new)
         data = read(session_path)
         if args.task_id not in data.setdefault('tasks', []):
             data['tasks'].append(args.task_id)

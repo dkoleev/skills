@@ -39,11 +39,24 @@ For each structured `select`, pass `--runtime` and send a JSON object on stdin. 
 {
   "allowed_harnesses": ["codex"],
   "harnesses": {"codex": {"active": 1, "capacity": 2}},
-  "models": [{"harness": "codex", "model": "custom-id", "active": 1, "quota_remaining": 1, "assigned": 2}]
+  "models": [{"harness": "codex", "model": "custom-id", "active": 1, "quota_remaining": 1}]
 }
 ```
 
-Read active assignments from Run Records and confirm their terminal state in the Orchestration Backend. Count reserved or starting assignments and live work across roles. Supply `active` for each Harness and model in use. Include `capacity`, `quota_remaining`, and `available` when known from local usage clues, enabled Harnesses, launch capabilities, or user limits. An observed throttle sets `quota_remaining` to `0` for the affected Harness or model for the remainder of the invocation. Missing limits leave capacity or quota unknown. Supply `assigned` with the number of Worker and Reviewer assignments for each Harness and model in this invocation, counted from Run Records. Among equally loaded candidates, selection prefers the larger known `quota_remaining` (known quota ranks ahead of unknown), then the fewest assignments, then list order. `allowed_models` takes a list of `{ "harness": ..., "model": ... }` pairs, using JSON `null` for a Harness default.
+Read active assignments from Run Records and confirm their terminal state in the Orchestration Backend. Count reserved or starting assignments and live work across roles. Supply `active` for each Harness and model in use. Include `capacity`, `quota_remaining`, and `available` when known from local usage clues, enabled Harnesses, launch capabilities, or user limits. An observed throttle sets `quota_remaining` to `0` for the affected Harness or model for the remainder of the invocation. Missing limits leave capacity or quota unknown. Do not supply Assignment counts: `select` reads them itself. `allowed_models` takes a list of `{ "harness": ..., "model": ... }` pairs, using JSON `null` for a Harness default.
+
+#### Selection order and Assignment history
+
+`select` ranks the eligible, active, available, in-quota, under-capacity candidates of the first matching rule and takes the lowest by this tuple:
+
+1. Reviewer independence rank (Reviewer role only, see [Reviewer selection](#reviewer-selection)).
+2. Active load (Harness, then model).
+3. Known remaining quota, larger first; known ranks ahead of unknown.
+4. Assignments in the history window: fewest for the Harness, then fewest for the Harness+model.
+5. Least recently assigned Harness+model first.
+6. List order.
+
+The history is every Assignment stamped within the last 7 days in `<git-common-dir>/implement-tasks/*/run.json`. `select` reads those files directly, so a series of one-task invocations rotates instead of always choosing the first candidate. Both roles and all Routing Rules count, and each Assignment counts once regardless of model or effort. A Run Record without `worker_assigned_at` / `reviewer_assigned_at` is ignored. `run_state.py set` stamps that UTC time whenever the role's harness or model changes, and a quota failover overwrites the previous stamp. Only this repository's records are visible, so usage by other repositories on the same subscription is not counted.
 
 Resolve and reserve assignments one at a time in the Runner. Persist the assignment and `phase=starting` in the Run Record before spawning, and count that reservation in the next selection. Advance the record when launch succeeds, or release the reservation on failure. For a structured assignment failure or quota failover, refresh runtime data and select again from the same first matching rule. Keep the task queued with the reported reason if no candidate remains. For an in-flight task, retain its branch, worktree, evidence, and review round.
 

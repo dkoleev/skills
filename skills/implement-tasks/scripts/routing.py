@@ -18,6 +18,7 @@ import webbrowser
 sys.dont_write_bytecode = True
 
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -36,6 +37,7 @@ EFFORT_VARIANT = re.compile(r'-(?:low|medium|high|xhigh|max|ultra)$')
 ROLES = ('both', 'worker', 'reviewer')
 REVIEW_DEPTHS = ('light', 'standard', 'deep')
 DEFAULT_REVIEW_DEPTH = 'standard'
+HISTORY_DAYS = 7
 
 
 def default_config():
@@ -253,7 +255,27 @@ def reviewer_rank(candidate, family, worker, worker_family):
     return 3
 
 
-def select(config, matches, role, runtime):
+def assignments(common_dir, now=None):
+    # shortcut: counts only this repository's Run Records, not other repos sharing the subscription; upgrade with a shared usage ledger.
+    since = (now or datetime.now(timezone.utc)) - timedelta(days=HISTORY_DAYS)
+    found = []
+    for path in Path(common_dir, 'implement-tasks').glob('*/run.json'):
+        try:
+            run = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        for prefix in ('worker', 'reviewer'):
+            stamp = run.get(f'{prefix}_assigned_at')
+            try:
+                when = datetime.fromisoformat(stamp.replace('Z', '+00:00'))
+            except (AttributeError, ValueError):
+                continue
+            if when.tzinfo and when >= since and run.get(f'{prefix}_harness'):
+                found.append((run[f'{prefix}_harness'], run.get(f'{prefix}_model'), when))
+    return found
+
+
+def select(config, matches, role, runtime, history=()):
     if config is None:
         return {'status': 'legacy'}
     if not matches:
@@ -277,8 +299,12 @@ def select(config, matches, role, runtime):
     worker_family = worker and (worker.get('family') or families.get(pair(worker)) or detected_family(worker['model']))
 
     def priority(candidate):
+        harness, model = pair(candidate)
+        # shortcut: every Assignment weighs the same regardless of model or effort; upgrade with per-model weights.
+        by_harness = sum(item[0] == harness for item in history)
+        used = [item[2] for item in history if item[:2] == (harness, model)]
         return (reviewer_rank(candidate, families[pair(candidate)], worker, worker_family), *runtime.load(candidate),
-                runtime.quota(candidate), *runtime.assigned(candidate))
+                runtime.quota(candidate), by_harness, len(used), max(used).timestamp() if used else 0)
 
     candidate = min(eligible, key=priority)
     assignment = {**candidate, 'family': families[pair(candidate)]}
@@ -570,7 +596,9 @@ def main():
             result = config
             if arguments.command == 'select':
                 runtime = json.load(sys.stdin) if arguments.runtime else {}
-                result = select(config, arguments.matches, arguments.role, runtime)
+                common = subprocess.run(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'],
+                                        capture_output=True, text=True, check=True).stdout.strip()
+                result = select(config, arguments.matches, arguments.role, runtime, assignments(common))
             print(json.dumps(result))
     except subprocess.CalledProcessError:
         parser.exit(2, 'Run the routing command from a Git project.\n')

@@ -244,9 +244,7 @@ class RoutingWorkflow(unittest.TestCase):
         self.assertEqual(self.selection('worker', 1)['assignment']['escalate_to'], 'xhigh')
         quota = {'models': [{**codex, 'quota_remaining': 3}, {**claude, 'quota_remaining': 9}]}
         self.assertEqual(self.selection('worker', 1, runtime=quota)['assignment']['harness'], 'claude')
-        rotation = {'models': [{**codex, 'assigned': 2}, {**claude, 'assigned': 1}]}
-        self.assertEqual(self.selection('worker', 1, runtime=rotation)['assignment']['harness'], 'claude')
-        rotation['models'][1]['active'] = 1
+        rotation = {'models': [{**claude, 'active': 1}]}
         self.assertEqual(self.selection('worker', 1, runtime=rotation)['assignment']['harness'], 'codex')
 
         def rejected(message):
@@ -266,6 +264,36 @@ class RoutingWorkflow(unittest.TestCase):
         config['pool'][1]['family'] = 'GLM'
         self.assertFalse(any('custom endpoint' in text for text in self.request('preview', form)['warnings']))
         self.assertFalse((ROUTING.parent / '__pycache__').exists())
+
+    def test_single_task_invocations_rotate_equal_candidates_by_history(self):
+        codex = {'harness': 'codex', 'model': 'gpt-test'}
+        claude = {'harness': 'claude', 'model': 'opus'}
+        self.start_editor()
+        form = self.request('state')
+        config = form['config']
+        config['harnesses'] = ['codex', 'claude']
+        config['pool'] = [codex, claude]
+        for rule in config['rules']:
+            rule['description'] = f"Project tasks for {rule['name']}."
+        config['rules'][0]['candidates'] = [{**codex, 'effort': 'low'}, {**claude, 'effort': 'low'}]
+        self.request('save', form)
+        state = [sys.executable, str(ROUTING.parent / 'run_state.py')]
+
+        def run_task(task):
+            chosen = self.selection('worker', 1)['assignment']
+            subprocess.run([*state, 'set', task, f"worker_harness={chosen['harness']}",
+                            f"worker_model={chosen['model']}"], cwd=self.repo, check=True, capture_output=True)
+            return chosen['harness']
+
+        self.assertEqual([run_task('TASK-1'), run_task('TASK-2'), run_task('TASK-3')], ['codex', 'claude', 'codex'])
+        run = Path(subprocess.run(['git', 'rev-parse', '--absolute-git-dir'], cwd=self.repo, capture_output=True,
+                                  text=True, check=True).stdout.strip(), 'implement-tasks', 'TASK-1', 'run.json')
+        old = json.loads(run.read_text())
+        old['worker_assigned_at'] = '2020-01-01T00:00:00+00:00'
+        run.write_text(json.dumps(old))
+        self.assertEqual(self.selection('worker', 1)['assignment']['harness'], 'claude')
+        (run.parent.parent / 'TASK-3' / 'run.json').unlink()
+        self.assertEqual(self.selection('worker', 1)['assignment']['harness'], 'codex')
 
     def test_deactivated_candidate_is_skipped_kept_and_reloaded(self):
         self.start_editor()
