@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Runner state: update Session and Run Records atomically and render status.md from them."""
+"""Runner state: update Session and Run Records atomically, render status.md from them, and redraw the Status Pane."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -117,6 +118,76 @@ def render(base):
     return path
 
 
+def viewer_command(path):
+    """Self-terminating clear + render command for the Status Pane shell (PowerShell on Windows, sh elsewhere)."""
+    target = path.as_posix()
+    windows = os.name == 'nt'
+    if shutil.which('glow'):
+        view = f'glow "{target}"'
+    elif shutil.which('bat'):
+        view = f'bat --paging=never --language=markdown "{target}"'
+    else:
+        view = f"Get-Content -Raw '{target}'" if windows else f"cat '{target}'"
+    return f"{'Clear-Host' if windows else 'clear'}; {view}"
+
+
+def redraw(base, path):
+    """Show status.md in the Status Pane; a missing or closed pane never fails the write."""
+    session = read(base / 'session.json')
+    backend = session.get('backend')
+    target = session.get({'gui': 'status_terminal_id', 'tui': 'status_pane_id'}.get(backend, ''))
+    if not target:
+        return
+    tool = ['hc', 'send'] if backend == 'gui' else ['herdr', 'pane', 'run']
+    argv = [shutil.which(tool[0]) or tool[0], *tool[1:], target, viewer_command(path)]
+    try:
+        subprocess.run(argv, capture_output=True, timeout=30, check=True)
+    except (OSError, subprocess.SubprocessError) as error:
+        print(f'status pane redraw skipped: {error}', file=sys.stderr)
+
+
+def publish(base):
+    path = render(base)
+    redraw(base, path)
+    return path
+
+
+def merge_session(base, values):
+    path = base / 'session.json'
+    write(path, {**read(path), **values})
+    return publish(base)
+
+
+def set_run(base, task_id, values):
+    run_path = base / task_id / 'run.json'
+    old = read(run_path)
+    new = {**old, **values, 'task_id': task_id}
+    new['review_escalated'] = (
+        old.get('review_escalated') is True
+        or new.get('review_escalated') is True
+        or 'escalated' in (old.get('phase'), new.get('phase'))
+    )
+    now = datetime.now(timezone.utc).isoformat()
+    for prefix in ('worker', 'reviewer'):
+        if any(new.get(f'{prefix}_{key}') != old.get(f'{prefix}_{key}') for key in ('harness', 'model')):
+            new[f'{prefix}_assigned_at'] = now
+    write(run_path, new)
+    session_path = base / 'session.json'
+    data = read(session_path)
+    if task_id not in data.setdefault('tasks', []):
+        data['tasks'].append(task_id)
+        write(session_path, data)
+    return publish(base)
+
+
+def pane_of(layout, terminal):
+    panes = [t['pane'] for s in layout['spaces'] for tab in s['tabs'] for t in tab['terminals']
+             if t['terminal'] == terminal]
+    if not panes:
+        raise SystemExit(f'terminal {terminal} not found in herdr-app ls')
+    return panes[0]
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
@@ -127,18 +198,14 @@ def main(argv=None):
     task = commands.add_parser('set', help='merge fields into <task>/run.json and add the task to this invocation')
     task.add_argument('task_id')
     task.add_argument('pairs', nargs='*')
-    commands.add_parser('render', help='rewrite status.md from session.json and its Run Records')
+    commands.add_parser('render', help='rewrite status.md from session.json and its Run Records and redraw the Status Pane')
     pane = commands.add_parser('pane', help='print the Herdr GUI pane ID hosting a terminal')
     pane.add_argument('terminal')
     args = parser.parse_args(argv)
 
     if args.command == 'pane':
-        layout = json.loads(subprocess.run(['herdr-app', 'ls'], capture_output=True, text=True, check=True).stdout)
-        panes = [t['pane'] for s in layout['spaces'] for tab in s['tabs'] for t in tab['terminals']
-                 if t['terminal'] == args.terminal]
-        if not panes:
-            raise SystemExit(f'terminal {args.terminal} not found in herdr-app ls')
-        print(panes[0])
+        print(pane_of(json.loads(subprocess.run(['herdr-app', 'ls'], capture_output=True, text=True,
+                                                check=True).stdout), args.terminal))
         return
 
     base = state_dir()
@@ -147,27 +214,13 @@ def main(argv=None):
         old = read(session_path)
         keep = {k: old[k] for k in ('status_pane_id', 'status_terminal_id') if k in old}
         write(session_path, {**keep, **parse_pairs(args.pairs), 'tasks': [], 'skipped': []})
+        print(publish(base))
     elif args.command == 'session':
-        write(session_path, {**read(session_path), **parse_pairs(args.pairs)})
+        print(merge_session(base, parse_pairs(args.pairs)))
     elif args.command == 'set':
-        run_path = base / args.task_id / 'run.json'
-        old = read(run_path)
-        new = {**old, **parse_pairs(args.pairs), 'task_id': args.task_id}
-        new['review_escalated'] = (
-            old.get('review_escalated') is True
-            or new.get('review_escalated') is True
-            or 'escalated' in (old.get('phase'), new.get('phase'))
-        )
-        now = datetime.now(timezone.utc).isoformat()
-        for prefix in ('worker', 'reviewer'):
-            if any(new.get(f'{prefix}_{key}') != old.get(f'{prefix}_{key}') for key in ('harness', 'model')):
-                new[f'{prefix}_assigned_at'] = now
-        write(run_path, new)
-        data = read(session_path)
-        if args.task_id not in data.setdefault('tasks', []):
-            data['tasks'].append(args.task_id)
-            write(session_path, data)
-    print(render(base))
+        print(set_run(base, args.task_id, parse_pairs(args.pairs)))
+    else:
+        print(publish(base))
 
 
 if __name__ == '__main__':

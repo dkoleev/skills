@@ -9,7 +9,7 @@
 
 - **`## Delivery Mode`** in `.agents/implement-tasks-auto-merge.md` (optional, defaults to `local`; overridable per run with `--pr` or `--local`):
   - **`local`**: Tasks integrate locally via `git merge --no-ff --no-commit` in the primary checkout; `git push` is never executed automatically.
-  - **`pr`**: Worktrees branch from `origin/<primary_branch>` (`base_sha`), avoiding unpushed `Backlog.md` card commits in `<task_branch>`. After peer review passes (or is skipped), the Runner authorizes the Worker via `$ship_token` to push `<task_branch>` and open a GitHub PR (`gh pr create`). The Runner waits for PR checks (`gh pr checks --watch`) before merging (`gh pr merge` + `git pull --ff-only` + `Backlog.md` `Done` push) or pausing for `approve <task-id>`.
+  - **`pr`**: Worktrees branch from `origin/<primary_branch>` (`base_sha`), avoiding unpushed `Backlog.md` card commits in `<task_branch>`. After peer review passes (or is skipped), the Runner authorizes the Worker via `$ship_token` to push `<task_branch>` and open a GitHub PR (`gh pr create`). The Runner waits for PR checks (`gh pr checks --watch`) before merging (`gh pr merge` + primary checkout sync + `Backlog.md` `Done` push) or pausing for `approve <task-id>`.
 
 ## Startup onboarding when project rules are missing or unfilled
 

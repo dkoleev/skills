@@ -103,6 +103,22 @@ class RunStateWorkflow(unittest.TestCase):
         self.assertIn('t9', str(missing.exception))
         self.assertEqual(run.call_args.args[0], ['herdr-app', 'ls'])
 
+    def test_every_write_redraws_the_status_pane_and_a_closed_pane_never_fails_it(self):
+        sys.path.insert(0, str(RUN_STATE.parent))
+        import run_state
+        self.base.mkdir(parents=True)
+        (self.base / 'session.json').write_text(json.dumps({'backend': 'gui', 'status_terminal_id': 't5'}))
+        closed = subprocess.CalledProcessError(1, 'hc')
+        with mock.patch.object(run_state.subprocess, 'run', side_effect=[None, closed]) as run, \
+                mock.patch('sys.stderr', new=io.StringIO()) as err:
+            run_state.set_run(self.base, 'TASK-8', {'phase': 'implementing'})
+            run_state.merge_session(self.base, {'base_sha': 'abc'})
+        sends = [call.args[0] for call in run.call_args_list]
+        self.assertEqual([argv[1:3] for argv in sends], [['send', 't5'], ['send', 't5']])
+        self.assertIn((self.base / 'status.md').as_posix(), sends[0][3])
+        self.assertIn('redraw skipped', err.getvalue())
+        self.assertIn('| TASK-8 | implementing |', self.status())
+
 
 if __name__ == '__main__':
     unittest.main()

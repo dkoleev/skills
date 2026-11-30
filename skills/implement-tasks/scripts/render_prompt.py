@@ -67,18 +67,21 @@ def collect(task_id, base, overrides, card_loader=load_card):
     return values
 
 
+def write_prompt(template, task_id, base, overrides, card_loader=load_card):
+    text = render(template, collect(task_id, base, overrides, card_loader))
+    path = base / task_id / f'{template}-prompt.md'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding='utf-8')
+    return path
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('template', choices=sorted(p.stem for p in TEMPLATES.glob('*.md') if p.stem != 'guardrails'))
     parser.add_argument('task_id')
     parser.add_argument('pairs', nargs='*', help='key=value overrides, e.g. runner_notes="verification gap: no device"')
     args = parser.parse_args(argv)
-    base = state_dir()
-    text = render(args.template, collect(args.task_id, base, parse_pairs(args.pairs)))
-    path = base / args.task_id / f'{args.template}-prompt.md'
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding='utf-8')
-    print(path)
+    print(write_prompt(args.template, args.task_id, state_dir(), parse_pairs(args.pairs)))
 
 
 if __name__ == '__main__':

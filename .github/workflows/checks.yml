@@ -19,3 +19,6 @@ jobs:
         run: python3 scripts/test_routing.py
       - name: Test the Runner state commands
         run: python3 scripts/test_run_state.py
+      - name: Test the implement-tasks scripts
+        working-directory: skills/implement-tasks/scripts
+        run: python3 -B -m unittest

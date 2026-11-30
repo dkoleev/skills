@@ -1,5 +1,7 @@
 # Herdr Dispatch, Status Pane, Review Loop, Summary Pane, and Recovery
 
+> In Herdr GUI, `scripts/runner.py` (`status-pane`, `dispatch`, `review`, `ship`, `finish`) performs the procedures below; see [Runner commands](../SKILL.md#runner-commands-herdr-gui). Read this file when a command fails, under Herdr TUI, or for the Summary Pane, quota failover, and restart recovery.
+
 ## Select backend and prepare shared state
 
 Detect the Orchestration Backend from the current session environment:
@@ -7,11 +9,13 @@ Detect the Orchestration Backend from the current session environment:
 - **Herdr GUI (primary):** `HC_TERMINAL_ID` is set. Use `herdr-app` for window layout (`space.new`, `tab.new`, `pane.split`, `pane.rename`, `space.close`) and `hc` for terminal lifecycle and messaging (`run`, `ls`, `get`, `read`, `send`, `keys`, `wait`, `kill`, `rm`). Verify `herdr-app ls` and `hc ls --json` succeed before dispatching. Write paths in `herdr-app` JSON arguments with forward slashes (`C:/Users/...`); backslash paths fail with `invalid escape` when sent from Git Bash. Never fall back to `herdr` TUI commands inside Herdr GUI.
 - **Herdr TUI (fallback):** `HC_TERMINAL_ID` is unset and `HERDR_ENV=1`. Use `herdr` CLI (`herdr worktree`, `herdr tab`, `herdr pane`, `herdr agent`).
 
-Discover the primary checkout root (`git rev-parse --show-toplevel`), current branch, resolved `delivery_mode` (`"local"` or `"pr"`), pinned `baseSha` (`git rev-parse HEAD` after any `In Progress` card commit in `local` mode, or `git rev-parse "origin/$primary_branch"` after `git fetch` in `pr` mode), and absolute Git common directory:
+Discover the primary checkout root (`git rev-parse --show-toplevel`), current branch, resolved `delivery_mode` (`"local"` or `"pr"`), and absolute Git common directory:
 
 ```sh
 git_common_dir="$(git rev-parse --path-format=absolute --git-common-dir)"
 ```
+
+After committing the `In Progress` card in the primary checkout, pin `base_sha` to `HEAD` in `local` mode. In `pr` mode, keep the card commit local, fetch `origin "$primary_branch"`, and pin `base_sha` to `origin/$primary_branch`. After PR merge, [sync the primary checkout](integration.md) with the command that can replay those local card commits.
 
 Ensure `.implement-tasks/` is listed in `"$git_common_dir/info/exclude"` (create `info/` if missing, append `.implement-tasks/` once). Using `info/exclude` keeps ephemeral worktree files untracked across all linked worktrees without touching the project's committed `.gitignore`.
 
@@ -51,9 +55,9 @@ When at least one eligible or resumable task exists for the run, open or reuse t
 
 If the user manually closes the Status Pane later, do not fail the run — keep updating `<git-common-dir>/implement-tasks/status.md` cleanly.
 
-Use **event-driven redraws** (never spawn a background `watch` loop): whenever queue or task state changes (dispatch, `ready`, `review skipped`, review started, correction round increment, `pr_open`, `ci_running`/`ci_failed`/`ci_passed`, quota failover, `pass`, `awaiting approval`, `escalated`, `blocked`, merged & cleaned, `needs attention`), rewrite `<git-common-dir>/implement-tasks/status.md` and run a single self-terminating clear + render command (`glow "<status_path>"` -> `bat --paging=never --language=markdown "<status_path>"` -> `cat` on POSIX or `Clear-Host; Get-Content -Raw` on PowerShell; avoid `glow -p` because `-p` opens an interactive pager that blocks the shell). Before the first render of a run, probe the viewers in that order (`command -v` on POSIX, `Get-Command` on PowerShell) and use the first one found for every redraw; fall back to plain output only when neither `glow` nor `bat` is installed.
+Use **event-driven redraws** (never spawn a background `watch` loop); `run_state.py` performs them itself after every write when `session.json` names the Status Pane (`status_terminal_id` in GUI, `status_pane_id` in TUI), and a closed pane only skips the redraw. Whenever queue or task state changes (dispatch, `ready`, `review skipped`, review started, correction round increment, `pr_open`, `ci_running`/`ci_failed`/`ci_passed`, quota failover, `pass`, `awaiting approval`, `escalated`, `blocked`, merged & cleaned, `needs attention`), rewrite `<git-common-dir>/implement-tasks/status.md` and run a single self-terminating clear + render command (`glow "<status_path>"` -> `bat --paging=never --language=markdown "<status_path>"` -> `cat` on POSIX or `Clear-Host; Get-Content -Raw` on PowerShell; avoid `glow -p` because `-p` opens an interactive pager that blocks the shell). Before the first render of a run, probe the viewers in that order (`command -v` on POSIX, `Get-Command` on PowerShell) and use the first one found for every redraw; fall back to plain output only when neither `glow` nor `bat` is installed.
 
-Write Session and Run Records only through `scripts/run_state.py` (run from the primary checkout; resolve the script relative to `SKILL.md`). Each command writes atomically, takes `key=value` pairs (values parse as JSON when valid, otherwise as raw strings, so Windows paths need no escaping), rewrites `status.md`, and prints its path:
+Write Session and Run Records only through `scripts/run_state.py` (run from the primary checkout; resolve the script relative to `SKILL.md`). Each command writes atomically, takes `key=value` pairs (values parse as JSON when valid, otherwise as raw strings, so Windows paths need no escaping), rewrites `status.md`, redraws the Status Pane, and prints its path:
 
 ```sh
 python run_state.py start backend=gui delivery_mode=pr mode=auto review_mode=default primary_branch=main base_sha=<sha> rules_configured=true

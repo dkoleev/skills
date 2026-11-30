@@ -1,0 +1,358 @@
+#!/usr/bin/env python3
+"""Unit tests for runner.py with hc, herdr-app, git, gh and backlog stubbed by a scripted fake."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import runner
+
+BASE_SHA, WORK_SHA, CARD_SHA, MERGE_SHA, DONE_SHA = 'b' * 40, 'w' * 40, 'c' * 40, 'm' * 40, 'd' * 40
+CARD = {'title': 'Add login', 'description': 'Users log in.', 'path': 'backlog/tasks/task-7 - Add-login.md',
+        'assignees': [], 'acceptanceCriteria': [{'index': 1, 'text': 'Login works', 'checked': False}],
+        'documentation': [], 'references': []}
+
+
+class Fake:
+    """Command runner stub: `fail` maps an argv prefix to (code, stdout, stderr); everything else succeeds."""
+
+    def __init__(self, test):
+        self.test, self.calls, self.fail, self.sends = test, [], {}, 0
+        self.ci = (0, 'All checks passed', '')
+        self.pr_head = WORK_SHA
+
+    def __call__(self, argv, cwd=None):
+        argv = [str(a) for a in argv]
+        words = argv[3:] if argv[:2] == ['git', '-C'] else argv
+        tool = argv[0]
+        self.calls.append(argv)
+        for prefix, result in self.fail.items():
+            if tuple(([tool] + words if tool == 'git' else words)[:len(prefix)]) == prefix:
+                return result
+        if tool == 'git':
+            if words[:3] == ['rev-parse', '-q', '--verify']:
+                return 1, '', ''  # no MERGE_HEAD
+            return 0, self.git(words, Path(argv[2])), ''
+        if tool == 'hc':
+            if words[1] == 'send':
+                self.sends += 1
+            if words[1] == 'get':
+                return 0, json.dumps({'state': 'live', 'status': {'state': 'idle'}, 'turn': self.sends}), ''
+            return 0, '{}', ''
+        if tool == 'herdr-app':
+            return 0, self.herdr(argv[1:]), ''
+        if tool == 'backlog':
+            return 0, json.dumps({'task': CARD}) if words[1:3] == ['task', 'view'] else '', ''
+        if tool == 'gh':
+            return self.gh(argv[1:])
+        return 0, '', ''
+
+    def git(self, words, where):
+        if words[:2] == ['rev-parse', 'HEAD']:
+            return WORK_SHA if where == self.test.worktree else DONE_SHA
+        if words[:2] == ['rev-parse', 'origin/main']:
+            return BASE_SHA
+        if words[:2] == ['rev-parse', '--abbrev-ref']:
+            return 'main'
+        if words[:2] == ['rev-parse', '--path-format=absolute']:
+            return str(self.test.common)
+        if words[:1] == ['rev-parse']:
+            return DONE_SHA
+        if words[:2] == ['worktree', 'remove']:
+            Path(words[2]).exists() and __import__('shutil').rmtree(words[2])
+        if words[:2] == ['worktree', 'add']:
+            Path(words[4]).mkdir(parents=True)
+        return ''
+
+    def herdr(self, words):
+        if words[0] == 'ls':
+            terminals = [{'terminal': t, 'pane': f'p-{t}'} for t in ('t-runner', 't-worker', 't-review')]
+            return json.dumps({'spaces': [{'tabs': [{'terminals': terminals}]}]})
+        method = words[1]
+        if method == 'space.new':
+            return json.dumps({'space': 's-7', 'tab': 'tab-7', 'terminal': 't-worker'})
+        if method == 'pane.split':
+            return json.dumps({'pane': 'p-new', 'terminal': 't-review'})
+        return '{}'
+
+    def gh(self, words):
+        if words[:2] == ['pr', 'list']:
+            return 0, json.dumps([{'url': 'https://gh/pr/9', 'number': 9, 'headRefOid': self.pr_head}]), ''
+        if words[:2] == ['pr', 'checks']:
+            return self.ci
+        if words[:2] == ['pr', 'view']:
+            return 0, json.dumps({'state': 'OPEN', 'headRefOid': WORK_SHA, 'mergeCommit': {'oid': MERGE_SHA}}), ''
+        if words[:2] == ['run', 'list']:
+            return 0, json.dumps([{'databaseId': 41, 'conclusion': 'failure', 'headSha': WORK_SHA}]), ''
+        if words[:2] == ['run', 'view']:
+            return 0, 'test_login FAILED', ''
+        return 0, '', ''
+
+    def has(self, *prefix):
+        return any(tuple(c[3:] if c[:2] == ['git', '-C'] else c)[:len(prefix)] == prefix for c in self.calls)
+
+
+class RunnerTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.common, self.base, self.repo = root / 'repo/.git', root / 'repo/.git/implement-tasks', root / 'repo'
+        self.base.mkdir(parents=True)
+        (root / 'herdr').mkdir()
+        (root / 'herdr/settings.json').write_text(json.dumps({'worktrees': {'directory': str(root / 'wt')}}))
+        self.worktree = root / 'wt/repo/tasks-task-7'
+        env = mock.patch.dict(os.environ, {'HERDR_APP_HOME': str(root / 'herdr'), 'HC_TERMINAL_ID': 't-runner'})
+        env.start()
+        self.addCleanup(env.stop)
+        self.fake = Fake(self)
+        self.session()
+
+    def session(self, **values):
+        data = {'backend': 'gui', 'delivery_mode': 'local', 'primary_checkout': str(self.repo),
+                'primary_branch': 'main', 'tasks': [], **values}
+        (self.base / 'session.json').write_text(json.dumps(data))
+
+    def runner(self):
+        return runner.Runner(self.base, self.fake, {'interval': 0, 'idle_polls': 3, 'verify_polls': 2}, 0)
+
+    def run_record(self):
+        return json.loads((self.base / 'TASK-7/run.json').read_text())
+
+    def set_run(self, **values):
+        (self.base / 'TASK-7').mkdir(exist_ok=True)
+        self.worktree.mkdir(parents=True, exist_ok=True)
+        data = {'task_id': 'TASK-7', 'worktree_path': self.worktree.as_posix(), 'task_branch': 'tasks/task-7',
+                'base_sha': BASE_SHA, 'submitted_sha': WORK_SHA, 'reviewed_sha': WORK_SHA,
+                'task_card_path': CARD['path'], 'worker_terminal_id': 't-worker', 'worker_pane_id': 'p-t-worker',
+                'impl_token': 'impl-1', 'worker_name': 'worker-task-7', 'review_depth': 'standard',
+                'space_id': 's-7', 'review_terminal_id': 't-review', 'ship_token': 'ship-1', **values}
+        (self.base / 'TASK-7/run.json').write_text(json.dumps(data))
+
+    def dispatch(self):
+        return self.runner().dispatch('TASK-7', ['codex', '--no-daemon'],
+                                      {'worker_harness': 'codex', 'worker_model': 'gpt', 'worker_effort': 'high'})
+
+
+class DispatchTest(RunnerTest):
+    def test_dispatch_commits_the_card_creates_the_worktree_and_delivers_the_prompt(self):
+        run = self.dispatch()
+
+        self.assertTrue(self.fake.has('backlog', 'task', 'edit', 'TASK-7', '-s', 'In Progress', '-a', 'worker-task-7'))
+        self.assertTrue(self.fake.has('commit', '--only', '-m', 'TASK-7: In Progress', '--', CARD['path']))
+        self.assertTrue(self.fake.has('worktree', 'add', '-b', 'tasks/task-7', str(self.worktree), DONE_SHA))
+        space = next(json.loads(c[3]) for c in self.fake.calls if c[:3] == ['herdr-app', 'do', 'space.new'])
+        self.assertEqual(space['folder'], self.worktree.as_posix())
+        self.assertIs(space['focus'], False)
+        self.assertEqual(space['argv'], ['codex', '--no-daemon'])
+        prompt = self.worktree / '.implement-tasks/TASK-7/prompt.md'
+        self.assertIn('Read and follow ' + prompt.as_posix(), [c[-1] for c in self.fake.calls if c[:2] == ['hc', 'send']])
+        self.assertIn(run['impl_token'], prompt.read_text(encoding='utf-8'))
+        self.assertEqual((run['phase'], run['worker_pane_id'], run['base_sha']), ('implementing', 'p-t-worker', DONE_SHA))
+        self.assertEqual(run['worker_harness'], 'codex')
+        self.assertIn('.implement-tasks/', (self.common / 'info/exclude').read_text())
+        self.assertIn('| TASK-7 | implementing |', (self.base / 'status.md').read_text(encoding='utf-8'))
+
+    def test_pr_mode_pins_the_base_to_origin(self):
+        self.session(delivery_mode='pr')
+        run = self.dispatch()
+        self.assertTrue(self.fake.has('fetch', 'origin', 'main'))
+        self.assertEqual(run['base_sha'], BASE_SHA)
+
+    def test_a_dirty_card_stops_before_any_change(self):
+        self.fake.fail[('git', 'status')] = (0, ' M card', '')
+        with self.assertRaisesRegex(runner.RunnerError, 'uncommitted changes'):
+            self.dispatch()
+        self.assertFalse(self.fake.has('backlog', 'task', 'edit'))
+
+    def test_failed_worker_launch_rolls_back_space_worktree_branch_and_card(self):
+        self.fake.fail[('herdr-app', 'do', 'space.new')] = (1, '', 'space.new: boom')
+        with self.assertRaisesRegex(runner.RunnerError, 'boom.*rollback: removed the worktree'):
+            self.dispatch()
+        self.assertTrue(self.fake.has('worktree', 'remove', str(self.worktree)))
+        self.assertTrue(self.fake.has('branch', '-D', 'tasks/task-7'))
+        self.assertTrue(self.fake.has('revert', '--no-edit', DONE_SHA))
+        run = self.run_record()
+        self.assertEqual(run['phase'], 'needs_attention')
+        self.assertIsNone(run['worktree_path'])
+
+    def test_failed_delivery_keeps_the_worker_and_prints_a_retry_command(self):
+        self.fake.fail[('hc', 'get')] = (1, '{"error": {"kind": "not_found", "message": "gone"}}', '')
+        with self.assertRaisesRegex(runner.RunnerError, r'not delivered.*\(gone\).*Retry: python .*deliver\.py'):
+            self.dispatch()
+        self.assertFalse(self.fake.has('revert'))
+        self.assertEqual(self.run_record()['phase'], 'starting')
+
+    def test_a_second_dispatch_is_refused(self):
+        self.set_run()
+        with self.assertRaisesRegex(runner.RunnerError, 'already has a worktree'):
+            self.dispatch()
+
+
+class ReviewTest(RunnerTest):
+    def test_review_splits_the_worker_pane_and_delivers_the_review_prompt(self):
+        self.set_run(reviewed_sha=None)
+        run = self.runner().review('TASK-7', ['claude'], {'reviewer_harness': 'claude'})
+        split = next(json.loads(c[3]) for c in self.fake.calls if c[:3] == ['herdr-app', 'do', 'pane.split'])
+        self.assertEqual(split['pane'], 'p-t-worker')
+        self.assertEqual((run['phase'], run['review_terminal_id']), ('reviewing', 't-review'))
+        self.assertTrue((self.worktree / '.implement-tasks/TASK-7/review-prompt.md').exists())
+
+    def test_missing_review_depth_spawns_nothing(self):
+        self.set_run(review_depth=None)
+        with self.assertRaisesRegex(runner.RunnerError, 'review_depth'):
+            self.runner().review('TASK-7', ['claude'], {'reviewer_harness': 'claude'})
+        self.assertFalse(self.fake.has('herdr-app', 'do', 'pane.split'))
+
+
+class ShipTest(RunnerTest):
+    def setUp(self):
+        super().setUp()
+        self.session(delivery_mode='pr')
+        self.set_run()
+
+    def test_ship_hands_off_verifies_the_head_and_records_green_ci(self):
+        run = self.runner().ship('TASK-7')
+        self.assertTrue((self.worktree / '.implement-tasks/TASK-7/ship-pr.md').exists())
+        self.assertEqual((run['pr_url'], run['pr_number'], run['ci_status']), ('https://gh/pr/9', 9, 'pass'))
+
+    def test_no_checks_is_recorded(self):
+        self.fake.ci = (1, '', 'no checks reported on the tasks/task-7 branch')
+        self.assertEqual(self.runner().ship('TASK-7', watch_only=True)['ci_status'], 'no-checks')
+
+    def test_a_pr_head_other_than_the_verified_sha_is_refused(self):
+        self.fake.pr_head = 'x' * 40
+        with self.assertRaisesRegex(runner.RunnerError, 'does not match the verified commit'):
+            self.runner().ship('TASK-7', watch_only=True, timeout=0)
+        self.assertFalse(self.fake.has('gh', 'pr', 'checks'))
+
+    def test_failed_ci_saves_the_logs_and_sends_the_fix_request(self):
+        self.fake.ci = (1, 'test  fail', '')
+        with self.assertRaisesRegex(runner.RunnerError, 'CI failed'):
+            self.runner().ship('TASK-7', watch_only=True)
+        self.assertIn('test_login FAILED', (self.worktree / '.implement-tasks/TASK-7/ci-failure.log').read_text())
+        self.assertTrue((self.worktree / '.implement-tasks/TASK-7/ci-failure.md').exists())
+        self.assertEqual((self.run_record()['ci_status'], self.run_record()['ci_failures']), ('fail', 1))
+
+    def test_local_mode_is_refused(self):
+        self.session()
+        with self.assertRaisesRegex(runner.RunnerError, 'pr delivery mode'):
+            self.runner().ship('TASK-7')
+
+
+class FinishTest(RunnerTest):
+    def setUp(self):
+        super().setUp()
+        self.set_run()
+        (self.base / 'TASK-7/summary.md').write_text('# TASK-7')
+        evidence = self.worktree / '.implement-tasks/TASK-7'
+        (evidence / 'rounds').mkdir(parents=True)
+        for name in ('review-state.json', 'ready-report.md', 'rounds/review-round-1.md', 'rounds/worker-response-1.md',
+                     'shot.png'):
+            (evidence / name).write_text(name)
+
+    def test_local_finish_archives_merges_marks_done_and_cleans_up(self):
+        run = self.runner().finish('TASK-7', ['make', 'test'], check_ac=[1], final_summary='Login added.')
+
+        archive = self.base / 'TASK-7/artifacts'
+        self.assertEqual(sorted(p.relative_to(archive).as_posix() for p in archive.rglob('*') if p.is_file()),
+                         ['ready-report.md', 'review-state.json', 'rounds/review-round-1.md',
+                          'rounds/worker-response-1.md', 'shot.png'])
+        self.assertTrue(self.fake.has('merge', '--no-ff', '--no-commit', WORK_SHA))
+        self.assertTrue(self.fake.has('make', 'test'))
+        self.assertTrue(self.fake.has('backlog', 'task', 'edit', 'TASK-7', '-s', 'Done', '--check-ac', '1',
+                                      '--final-summary', 'Login added.'))
+        self.assertTrue(self.fake.has('commit', '--only', '-m', 'TASK-7: Done', '--', CARD['path']))
+        self.assertFalse(self.fake.has('push'))
+        for terminal in ('t-worker', 't-review'):
+            self.assertTrue(self.fake.has('hc', 'kill', terminal) and self.fake.has('hc', 'rm', terminal))
+        self.assertTrue(self.fake.has('herdr-app', 'do', 'space.close'))
+        self.assertTrue(self.fake.has('branch', '-d', 'tasks/task-7'))
+        self.assertFalse(self.worktree.exists())
+        self.assertEqual((run['phase'], run['done_commit_sha'], run['archived_files']), ('done', DONE_SHA, 5))
+        self.assertEqual(json.loads((self.base / 'session.json').read_text())['base_sha'], DONE_SHA)
+
+    def test_failed_verification_aborts_the_merge_and_keeps_everything(self):
+        self.fake.fail[('make',)] = (2, '', 'tests failed')
+        with self.assertRaisesRegex(runner.RunnerError, 'tests failed'):
+            self.runner().finish('TASK-7', ['make', 'test'])
+        self.assertTrue(self.fake.has('merge', '--abort'))
+        self.assertFalse(self.fake.has('backlog', 'task', 'edit'))
+        self.assertTrue(self.worktree.exists())
+        self.assertEqual(self.run_record()['phase'], 'needs_attention')
+
+    def test_pr_finish_merges_on_github_syncs_and_pushes_done(self):
+        self.session(delivery_mode='pr')
+        self.set_run(pr_url='https://gh/pr/9', pr_number=9, ci_status='pass')
+        run = self.runner().finish('TASK-7')
+        self.assertTrue(self.fake.has('gh', 'pr', 'merge', 'https://gh/pr/9', '--merge'))
+        self.assertTrue(self.fake.has('push', 'origin', '--delete', 'tasks/task-7'))
+        self.assertTrue(self.fake.has(sys.executable, str(runner.SCRIPTS / 'sync_pr.py'), str(self.repo), 'main'))
+        self.assertTrue(self.fake.has('push', 'origin', 'main'))
+        self.assertEqual(run['merge_sha'], MERGE_SHA)
+
+    def test_a_dirty_card_blocks_finish_before_the_merge(self):
+        self.fake.fail[('git', 'status', '--porcelain', '--')] = (0, ' M card', '')
+        with self.assertRaisesRegex(runner.RunnerError, 'finish --check-ac'):
+            self.runner().finish('TASK-7')
+        self.assertFalse(self.fake.has('merge'))
+
+    def test_red_ci_blocks_a_pr_finish(self):
+        self.session(delivery_mode='pr')
+        self.set_run(pr_url='https://gh/pr/9', pr_number=9, ci_status='fail')
+        with self.assertRaisesRegex(runner.RunnerError, 'not the verified green commit'):
+            self.runner().finish('TASK-7')
+        self.assertFalse((self.base / 'TASK-7/artifacts').exists())
+
+    def test_finish_needs_summary_and_the_verified_head(self):
+        (self.base / 'TASK-7/summary.md').unlink()
+        with self.assertRaisesRegex(runner.RunnerError, 'summary.md'):
+            self.runner().finish('TASK-7')
+        (self.base / 'TASK-7/summary.md').write_text('# TASK-7')
+        self.set_run(reviewed_sha='e' * 40)
+        with self.assertRaisesRegex(runner.RunnerError, 'HEAD moved'):
+            self.runner().finish('TASK-7')
+
+    def test_a_held_leftover_directory_reports_every_holder(self):
+        self.fake.fail[('git', 'worktree', 'remove')] = (0, '', '')  # unregisters but leaves the folder
+        held = runner.Runner.holders
+        holders = [{'pid': 11, 'name': 'adb.exe', 'detail': 'open handle'},
+                   {'pid': 12, 'name': 'Unity.exe', 'detail': 'command line'}]
+        with mock.patch.object(runner.Runner, 'holders', lambda self, path: holders), \
+                mock.patch.object(runner.shutil, 'rmtree'):
+            with self.assertRaisesRegex(runner.RunnerError, r'(?s)cleanup incomplete.*adb\.exe \(pid 11'):
+                self.runner().finish('TASK-7')
+        self.assertIs(runner.Runner.holders, held)
+        self.assertTrue(any('12' in c for c in self.fake.calls if c[0] in ('taskkill', 'kill')))
+        self.assertFalse(any('11' in c for c in self.fake.calls if c[0] in ('taskkill', 'kill')))
+        self.assertEqual(self.run_record()['phase'], 'done')
+
+
+class StatusPaneTest(RunnerTest):
+    def test_opens_a_status_pane_beside_the_runner_and_saves_its_ids(self):
+        with mock.patch.object(runner.run_state, 'redraw') as redraw:
+            result = self.runner().status_pane()
+        split = next(json.loads(c[3]) for c in self.fake.calls if c[:3] == ['herdr-app', 'do', 'pane.split'])
+        self.assertEqual(split['pane'], 'p-t-runner')
+        self.assertTrue(self.fake.has('herdr-app', 'do', 'pane.rename'))
+        self.assertEqual(result['status_terminal_id'], 't-review')
+        self.assertEqual(json.loads((self.base / 'session.json').read_text())['status_pane_id'], 'p-new')
+        redraw.assert_called()
+
+    def test_tui_sessions_are_refused(self):
+        self.session(backend='tui')
+        with self.assertRaisesRegex(runner.RunnerError, 'Herdr GUI only'):
+            self.runner()
+
+
+if __name__ == '__main__':
+    unittest.main()
