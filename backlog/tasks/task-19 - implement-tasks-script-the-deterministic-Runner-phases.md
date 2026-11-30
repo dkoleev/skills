@@ -1,11 +1,11 @@
 ---
 id: TASK-19
 title: 'implement-tasks: script the deterministic Runner phases'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-30T19:06:47Z'
-updated_date: '2026-11-30T19:32:53Z'
+updated_date: '2026-11-30T19:42:13Z'
 labels: []
 dependencies:
   - TASK-18
@@ -58,5 +58,5 @@ Tests: skills/implement-tasks/scripts/test_runner.py (21 tests, everything stubb
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Moved the deterministic Runner phases into skills/implement-tasks/scripts/runner.py (status-pane, dispatch, review, ship, finish) and made run_state.py redraw the Status Pane itself. SKILL.md now drives the GUI happy path through these commands and sends the Runner to herdr-dispatch.md / integration.md only on failure, under TUI, or for Summary Pane/failover/recovery. dispatch rolls back space, worktree, branch and card if it fails before prompt delivery; finish archives the whole worktree artifact dir, merges (local or gh + sync_pr.py), commits Done, cleans up and reports every process holding a leftover worktree. Verified with stubbed unit tests (all skill, run_state, routing and doc checks pass). Risk: not yet run against a live Herdr GUI session; pr-mode finish depends on TASK-20 sync_pr.py.
+Moved the deterministic Runner phases into skills/implement-tasks/scripts/runner.py (status-pane, dispatch, review, ship, finish) and made run_state.py redraw the Status Pane itself. SKILL.md now drives the GUI happy path through these commands and sends the Runner to herdr-dispatch.md / integration.md only on failure, under TUI, or for Summary Pane/failover/recovery. dispatch rolls back space, worktree, branch and card if it fails before prompt delivery; finish archives the whole worktree artifact dir, merges (local, or gh + sync_pr.py from TASK-20), commits Done, cleans up and reports every process holding a leftover worktree. Verified with stubbed unit tests (all skill, run_state, routing and doc checks pass). Risk: not yet run against a live Herdr GUI session.
 <!-- SECTION:FINAL_SUMMARY:END -->
