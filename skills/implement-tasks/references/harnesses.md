@@ -61,6 +61,8 @@ The history is every Assignment stamped within the last 7 days in `<git-common-d
 
 Resolve and reserve assignments one at a time in the Runner. Persist the assignment and `phase=starting` in the Run Record before spawning, and count that reservation in the next selection. Advance the record when launch succeeds, or release the reservation on failure. For a structured assignment failure or quota failover, refresh runtime data and select again from the same first matching rule. Keep the task queued with the reported reason if no candidate remains. For an in-flight task, retain its branch, worktree, evidence, and review round.
 
+When reserving the first structured Worker assignment, include the selector's `rule` as `routing_rule` and a one-sentence `routing_reason` based on the task scope or risk in the same `run_state.py set` call. Keep both fields through retries and candidate changes.
+
 ### Reviewer selection
 
 For structured routing, give `select --role reviewer` the same matching rule positions and runtime restrictions. Include `worker` in the runtime object with the actual `harness`, `model`, and `family` from the Run Record, using JSON `null` for an unresolved Harness default or unknown family. New Reviewers always start in a fresh terminal and session, including fallback Reviewers using the same Harness or model as the Worker.

@@ -143,6 +143,8 @@ End the turn after sending so the peer can reply. If the peer is `working`, wait
 
 The Reviewer persists `{ "task_id", "review_depth", "round", "latest_sha", "pending_exchange", "verdict" }` in `$worktree_path/.implement-tasks/$task_id/review-state.json` so restarts never reset the 5-round cap.
 
+When the Runner verifies an `escalated` Reviewer report, record `phase=escalated` with `run_state.py set` before archiving or advancing the phase.
+
 ### Publish PR and verify GitHub Actions (`pr` delivery mode)
 
 When `delivery_mode == "pr"`, once a task reaches `verdict=pass` (or verified `ready` with `review_skipped == true`):
@@ -231,6 +233,8 @@ When reporting `verdict=pr_open`, append `pr=<pr-url>` on the same completion li
 
 Persist a JSON Run Record per task in `<git-common-dir>/implement-tasks/<task-id>/run.json` (via `run_state.py set`) storing: `task_id`, `task_card_path`, `backend` (`"gui"` | `"tui"`), `delivery_mode` (`"local"` | `"pr"`), `primary_checkout`, `primary_branch`, `base_sha`, `task_branch`, `worktree_path`, `workspace_id`, `space_id`, `tab_id`, `worker_pane_id`, `worker_terminal_id`, `worker_name`, `worker_harness`, `worker_model`, `worker_effort`, `review_skipped` (`true` | `false`), `review_skip_reason` (`"no-review-flag"` | `"review-depth-none: <rule name>"` | `"trivial: <reason>"` | `null`), `review_depth` (`"none"` | `"light"` | `"standard"` | `"deep"` | `null`), `review_depth_reason`, `review_pane_id`, `review_terminal_id`, `reviewer_name`, `reviewer_harness`, `reviewer_model`, `reviewer_effort`, `summary_tab_id`, `summary_pane_id`, `summary_terminal_id`, `impl_token`, `review_token`, `ship_token`, `phase` (`starting` | `implementing` | `review_starting` | `reviewing` | `publishing_pr` | `ci_running` | `check` | `awaiting_approval` | `escalated` | `blocked` | `needs_attention` | `done`), `round`, `notes`, `submitted_sha`, `reviewed_sha`, `pr_url`, `pr_number`, `ci_status` (`"pending"` | `"running"` | `"pass"` | `"fail"` | `"no-checks"` | `null`), `approval_gate`, `approval_reason`, `merge_sha`, and `done_commit_sha`. When `review_skipped` is `true`, Reviewer fields and `reviewed_sha` stay `null`, and integration/PR publishing targets `submitted_sha`.
 
-For structured routing, also record `worker_family` and `reviewer_family` when known. Confirm the actual launch before recording it as active, and refresh these fields when replacing an assignment.
+`run_state.py set` records `review_escalated` as a Boolean. An `escalated` phase sets it to `true` and later updates preserve that value.
+
+For structured routing, keep the Worker's [routing rule and reason](harnesses.md#selection-order-and-assignment-history). Also record `worker_family` and `reviewer_family` when known. Confirm the actual launch before recording it as active, and refresh these fields when replacing an assignment.
 
 On restart, reconcile `<git-common-dir>/implement-tasks/session.json`, per-task `<git-common-dir>/implement-tasks/<task-id>/run.json`, Git worktree state, `gh pr view` (when `pr_url` is set), and `herdr-app ls` / `hc ls --json` (GUI) or `herdr agent list` / `herdr pane list` (TUI). Never claim an existing worktree automatically if no Run Record establishes ownership; report it to the user as an existing unowned checkout.

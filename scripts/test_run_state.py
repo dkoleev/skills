@@ -64,6 +64,30 @@ class RunStateWorkflow(unittest.TestCase):
         self.assertIn('**TASK-3:** touches scenes', status)
         self.assertIn('`approve TASK-3`', status)
 
+    def test_run_keeps_routing_details_and_escalation_through_resolution(self):
+        run_path = self.base / 'TASK-5/run.json'
+        self.command('set', 'TASK-5', 'phase=starting', 'worker_harness=codex', 'worker_model=sol',
+                     'routing_rule=Typical', 'routing_reason=Scoped fix with focused checks.')
+        self.command('set', 'TASK-5', 'phase=awaiting_approval', 'approval_gate=human')
+        self.assertIs(json.loads(run_path.read_text())['review_escalated'], False)
+
+        self.command('set', 'TASK-5', 'phase=escalated')
+        self.command('set', 'TASK-5', 'phase=implementing', 'worker_harness=claude', 'worker_model=sonnet')
+        self.command('set', 'TASK-5', 'phase=done', 'review_escalated=false')
+        run = json.loads(run_path.read_text())
+        self.assertEqual(run['routing_rule'], 'Typical')
+        self.assertEqual(run['routing_reason'], 'Scoped fix with focused checks.')
+        self.assertIs(run['review_escalated'], True)
+
+    def test_resolving_an_older_escalated_record_keeps_the_escalation(self):
+        run_path = self.base / 'TASK-6/run.json'
+        run_path.parent.mkdir(parents=True)
+        run_path.write_text(json.dumps({'task_id': 'TASK-6', 'phase': 'escalated'}), encoding='utf-8')
+
+        self.command('set', 'TASK-6', 'phase=done')
+
+        self.assertIs(json.loads(run_path.read_text())['review_escalated'], True)
+
     def test_pane_resolves_the_gui_pane_hosting_a_terminal(self):
         sys.path.insert(0, str(RUN_STATE.parent))
         import run_state

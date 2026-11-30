@@ -153,6 +153,11 @@ def main(argv=None):
         run_path = base / args.task_id / 'run.json'
         old = read(run_path)
         new = {**old, **parse_pairs(args.pairs), 'task_id': args.task_id}
+        new['review_escalated'] = (
+            old.get('review_escalated') is True
+            or new.get('review_escalated') is True
+            or 'escalated' in (old.get('phase'), new.get('phase'))
+        )
         now = datetime.now(timezone.utc).isoformat()
         for prefix in ('worker', 'reviewer'):
             if any(new.get(f'{prefix}_{key}') != old.get(f'{prefix}_{key}') for key in ('harness', 'model')):
