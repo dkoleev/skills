@@ -63,8 +63,10 @@ Smell baseline (Fowler, _Refactoring_ ch. 3), at `standard` and `deep`, always a
 
 Each finding carries its case. For Correctness it is a scenario ("this input or situation produces this wrong result"), for Spec the quoted criterion, and for Standards the quoted rule. A finding stays in the report only with its case. Re-read the lines first to confirm the caller exists, the value can really be empty, or the code really is unused.
 
-- **`blocking`**: a Spec gap or wrong behaviour, a broken documented rule, a Correctness Bug or Risk, a Missing test on risky logic, or slowness that breaks the expected load. Blocking findings open a Correction Round.
-- **`note`**: smell-baseline hits, small speed-ups, shorter forms. Notes go into the report and the task summary and leave the Worker's commit as it is.
+A case is **reachable** when it can occur in production: its input comes from the code's own writer (the current version or any shipped one), from a documented external producer (an API, file format, or integration the repo names), or from a real user or runtime action (a click, a crash mid-write, a network drop). A hand-crafted payload that no such producer emits, such as a save file with duplicate or differently-cased keys the writer never writes, is not reachable. Read loosely phrased criteria ("loads as before", "stays compatible") against reachable inputs only, and record the ambiguity as a `note` instead of widening the criterion.
+
+- **`blocking`**: a Spec gap or wrong behaviour, a broken documented rule, a Correctness Bug or Risk, a Missing test on risky logic, or slowness that breaks the expected load. A Spec or Correctness finding blocks only with a reachable case, and a blocking Correctness finding names who or what produces its input. Blocking findings open a Correction Round.
+- **`note`**: smell-baseline hits, small speed-ups, shorter forms, Spec or Correctness cases that are not reachable, and ambiguous criteria. Notes go into the report and the task summary and leave the Worker's commit as it is.
 
 A `shortcut:` comment that names its limit is a recorded decision; report it only when the expected load already crosses that limit. Propose the smallest fix that works, and prefer fixes that delete code.
 
@@ -84,7 +86,7 @@ Review Depth: <depth> [raised from <depth>: <reason>]
 2. [note] `path:line`: possible Feature Envy. Case: <quoted hunk>. Fix: <move>.
 
 ## Correctness
-3. [blocking] `path:line`: <problem>. Case: <input or situation → wrong result>. Fix: <smallest fix>.
+3. [blocking] `path:line`: <problem>. Case: <producer> sends <input or situation> → <wrong result>. Fix: <smallest fix>.
 
 Spec: 1 blocking, 0 notes (worst: 1) · Standards: 0 blocking, 1 note · Correctness: 1 blocking, 0 notes (worst: 3)
 ```
