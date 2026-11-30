@@ -72,6 +72,14 @@ _Avoid_: Review level, review intensity, review tier
 The policy checkpoint after review (or after Worker verification when review is skipped), and following green PR checks in PR delivery mode, that determines whether a verified change may integrate automatically under project rules or must pause for explicit human approval.
 _Avoid_: Merge check, risk flag, review gate
 
+**On-Demand Check**:
+A project-declared verification, backed by a GitHub workflow, that the Runner offers while a task awaits `approve <task-id>` and dispatches only when the user asks. A red result is a `blocking` finding; `approve` stays valid over it.
+_Avoid_: Manual test, device test, post-merge hook
+
+**Scheduled Check**:
+A project-declared workflow, such as a nightly, whose latest conclusion the Runner reads at startup. A red conclusion is reported and proposed as a task but never blocks the queue.
+_Avoid_: Cron job, nightly gate, health check
+
 **Run Record**:
 The durable per-task record owned by the Runner that tracks branch ownership, assigned harnesses, tokens, lifecycle phase, review status, approval decisions, and verified revisions across restarts.
 _Avoid_: State file, checkpoint, metadata

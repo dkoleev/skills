@@ -1,9 +1,11 @@
 ---
 id: TASK-12
 title: On-Demand and Scheduled Checks declared by the project
-status: To Do
-assignee: []
+status: Done
+assignee:
+  - '@claude'
 created_date: '2026-11-30T12:39:50Z'
+updated_date: '2026-11-30T14:05:16Z'
 labels:
   - ready-for-agent
 dependencies: []
@@ -36,13 +38,27 @@ Requested by the unity-mobile-game-template on-device verification spec (its ADR
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The rules-file format documents On-Demand Checks (command, workflow, inputs with selectable values, offer point) and Scheduled Checks (workflow list), and a missing section means the feature is off
-- [ ] #2 At the Approval Gate the Runner offers each declared On-Demand Check in chat and the Summary Pane, never auto-starts one, and never delays auto-merge tasks
-- [ ] #3 The check command dispatches the workflow on the task branch (or on the merge commit when merged), sets the Run Record phase to check, and watches the run
-- [ ] #4 A green check is recorded in summary.md and the task returns to awaiting approval
-- [ ] #5 A red check is a blocking finding fed to the Worker as a Correction Round within the 5-round cap, the check re-runs after the fix, and exhaustion escalates
-- [ ] #6 approve <task-id> over a red check is allowed and recorded in summary.md
-- [ ] #7 run_state.py renders the check phase among active tasks in the Status Pane, covered by a test
-- [ ] #8 At startup the Runner reports each red Scheduled Check and proposes a Task Source task without blocking the queue
-- [ ] #9 GLOSSARY.md defines On-Demand Check and Scheduled Check, and README/skill docs describe the sections with one generic example
+- [x] #1 The rules-file format documents On-Demand Checks (command, workflow, inputs with selectable values, offer point) and Scheduled Checks (workflow list), and a missing section means the feature is off
+- [x] #2 At the Approval Gate the Runner offers each declared On-Demand Check in chat and the Summary Pane, never auto-starts one, and never delays auto-merge tasks
+- [x] #3 The check command dispatches the workflow on the task branch (or on the merge commit when merged), sets the Run Record phase to check, and watches the run
+- [x] #4 A green check is recorded in summary.md and the task returns to awaiting approval
+- [x] #5 A red check is a blocking finding fed to the Worker as a Correction Round within the 5-round cap, the check re-runs after the fix, and exhaustion escalates
+- [x] #6 approve <task-id> over a red check is allowed and recorded in summary.md
+- [x] #7 run_state.py renders the check phase among active tasks in the Status Pane, covered by a test
+- [x] #8 At startup the Runner reports each red Scheduled Check and proposes a Task Source task without blocking the queue
+- [x] #9 GLOSSARY.md defines On-Demand Check and Scheduled Check, and README/skill docs describe the sections with one generic example
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Docs-only behavior for AC2-6,8 (Runner is an agent-prompt skill); phase 'check' added to run_state.py with test.
+
+AC2-6,8 checked against the spec in auto-merge-rules.md (On-Demand and Scheduled Checks), not a live run; live verification tracked in TASK-14.
+<!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Added On-Demand/Scheduled Checks to the implement-tasks docs: rules template and Runner behavior in auto-merge-rules.md, check phase in run_state.py with a test, SKILL.md hooks, README example, GLOSSARY terms. Runner behavior (AC2-6,8) is specified but not exercised live; that is deferred to TASK-14.
+<!-- SECTION:FINAL_SUMMARY:END -->

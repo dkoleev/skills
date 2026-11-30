@@ -40,6 +40,14 @@ class RunStateWorkflow(unittest.TestCase):
         self.assertNotIn('TASK-1', status)
         self.assertEqual(json.loads((self.base / 'session.json').read_text())['status_terminal_id'], 't1')
 
+    def test_check_phase_counts_as_an_active_task(self):
+        self.command('start')
+        self.command('set', 'TASK-4', 'phase=check', 'notes=device run 123')
+
+        status = self.status()
+        self.assertIn('| TASK-4 | check |', status)
+        self.assertIn('**Active slots:** `1/10`', status)
+
     def test_set_merges_fields_and_keeps_windows_paths_and_json_values(self):
         self.command('start')
         self.command('set', 'TASK-3', r'worktree_path=C:\Users\me\wt\task-3', 'review_skipped=false')

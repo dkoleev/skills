@@ -16,7 +16,7 @@ sys.dont_write_bytecode = True
 
 APPROVAL_PHASES = {'awaiting_approval'}
 ATTENTION_PHASES = {'escalated', 'blocked', 'needs_attention'}
-ACTIVE_PHASES = {'starting', 'implementing', 'review_starting', 'reviewing', 'publishing_pr', 'ci_running'}
+ACTIVE_PHASES = {'starting', 'implementing', 'review_starting', 'reviewing', 'publishing_pr', 'ci_running', 'check'}
 
 
 def state_dir():

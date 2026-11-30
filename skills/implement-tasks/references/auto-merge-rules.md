@@ -70,6 +70,22 @@ After verifying the Worker's final `ready` report (matching token, clean worktre
 
 ---
 
+## On-Demand and Scheduled Checks
+
+Verification the Runner cannot run in a worktree (for example a device serialized behind a GitHub workflow) is declared by the project. A missing section turns the feature off.
+
+**On-Demand Checks** (`## On-Demand Checks`): one entry per check, naming its chat command, GitHub workflow file, `workflow_dispatch` inputs (each optionally listing selectable values as `a|b|c`), and when it is offered (`awaiting-approval`).
+
+- When a task reaches the Approval Gate awaiting `approve <task-id>`, the Runner offers each matching check in chat and the **Summary Pane** with its command and input values. It never starts one unprompted and never holds an `approval=auto` task for one.
+- `<command> <task-id> [values]` validates values against the declared choices, then runs `gh workflow run <workflow> --ref <task_branch> -f <input>=<value>` (`--ref <primary_branch>` at the merge commit when the task is already merged), sets the Run Record `phase` to `check` with the run link in `notes`, and watches it with `gh run watch`.
+- **Green:** append the result and run link to `summary.md`; set `phase` back to `awaiting_approval`.
+- **Red:** the result is a `blocking` finding. Send the Worker `gh run view <run-id> --log-failed` output and the run's artifact list (`gh run view <run-id> --json artifacts`) as a **Correction Round** within the 5-round cap, re-run the same check after the fix is pushed, and escalate on exhaustion.
+- `approve <task-id>` stays valid over a red check; record the red result and the approval in `summary.md`.
+
+**Scheduled Checks** (`## Scheduled Checks`): a list of workflow files. At startup, next to the primary-branch CI conclusion, read each one's latest conclusion (`gh run list --workflow <file> --branch <primary_branch> --limit 1 --json conclusion,url`). For each red one, tell the user and propose a task in the Task Source (or name the existing one). Never block the queue.
+
+---
+
 ## Project template (`.agents/implement-tasks-auto-merge.md`)
 
 Use this template when drafting `<repo-root>/.agents/implement-tasks-auto-merge.md` (replace placeholder examples with repository-specific paths and rules):
@@ -101,6 +117,12 @@ Use this template when drafting `<repo-root>/.agents/implement-tasks-auto-merge.
 
 ## Required Checks Before Auto-Merge
 - All task-relevant tests and linters must pass inside the task worktree AND against the combined state (or GitHub Actions PR checks in `pr` mode) before merge commit.
+
+## On-Demand Checks *(Optional; absent means off)*
+- `device` — workflow `device-smoke.yml`; inputs `modes` (`2d|3d|both`), `build` (free text); offered at `awaiting-approval`.
+
+## Scheduled Checks *(Optional; absent means off)*
+- `device-nightly.yml`
 
 ## Harness Pool & Routing *(Optional)*
 - **Allowed pool:** List enabled harnesses for this repository (for example, `codex`, `claude`, `agy`).
