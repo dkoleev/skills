@@ -124,14 +124,23 @@ class Runner:
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, dest)
         message = delivery.POINTER_TEMPLATE.format(path=dest.as_posix())
-        result = delivery.deliver(self.run, terminal, message, **self.delivery_options)
+        initial = template in ('worker', 'reviewer')
+        options = {'startup_polls': delivery.STARTUP_POLLS, **self.delivery_options} if initial else self.delivery_options
+        result = delivery.deliver(self.run, terminal, message, **options)
         if result['outcome'] == 'blocked' and self.trust_prompt(terminal):
-            result = delivery.deliver(self.run, terminal, message, **self.delivery_options)
+            result = delivery.deliver(self.run, terminal, message, **options)
         if result['outcome'] != 'submitted':
+            run_path = self.base / task_id / 'run.json'
+            resume = f' --resume-run "{run_path.as_posix()}"' if initial else ''
             raise RunnerError(
                 f"{template} prompt not delivered to {terminal} ({result['outcome']}): {result['detail']}. "
-                f'Retry: python "{SCRIPTS / "deliver.py"}" {terminal} --prompt-file "{dest}" '
-                f'--dest-dir "{dest.parent}" --name {name}')
+                f'Retry: python "{(SCRIPTS / "deliver.py").as_posix()}" {terminal} --prompt-file "{dest.as_posix()}" '
+                f'--dest-dir "{dest.parent.as_posix()}" --name {name}{resume}')
+        if initial:
+            update = run_state.initial_prompt_update(self.load(task_id), terminal)
+            if update is not None:
+                return self.record(task_id, **update)
+            return self.load(task_id)
 
     def capture_usage(self, task_id):
         """Save the last token/cost line on each role's pane before it is closed; 'unavailable' when none shows."""
@@ -232,11 +241,10 @@ class Runner:
             raise RunnerError(f'dispatch failed: {error}; {self.rollback(task_id, created, card_commit)}') from None
         run = self.load(task_id)
         try:
-            self.deliver_prompt(task_id, 'worker', run['worker_terminal_id'], 'prompt.md')
+            return self.deliver_prompt(task_id, 'worker', run['worker_terminal_id'], 'prompt.md')
         except RunnerError as error:
             self.record(task_id, notes=f'worker prompt undelivered: {error}')
             raise
-        return self.record(task_id, phase='implementing', notes='waiting for the ready report')
 
     def exclude_artifacts(self):
         exclude = Path(self.git('rev-parse', '--path-format=absolute', '--git-common-dir')) / 'info' / 'exclude'
@@ -289,11 +297,10 @@ class Runner:
         split = self.herdr('pane.split', {'direction': 'right', 'pane': run['worker_pane_id'], 'argv': argv})
         self.record(task_id, review_pane_id=split['pane'], review_terminal_id=split['terminal'])
         try:
-            self.deliver_prompt(task_id, 'reviewer', split['terminal'], 'review-prompt.md')
+            return self.deliver_prompt(task_id, 'reviewer', split['terminal'], 'review-prompt.md')
         except RunnerError as error:
             self.record(task_id, notes=f'review prompt undelivered: {error}')
             raise
-        return self.record(task_id, phase='reviewing', round=0, notes='waiting for the Reviewer verdict')
 
     def verify_report(self, task_id, role, sha, token):
         """Check a Worker ready or Reviewer pass report against the Run Record and worktree, then record the SHA."""

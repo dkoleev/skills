@@ -15,11 +15,14 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 
+import run_state
+
 POINTER_TEMPLATE = 'Read and follow {path}'
 PASTED_MARKER = 'pasted content'  # Codex / Claude Code collapse marker for an unsent paste
 LEFTOVER_LINES = 12               # screen tail scanned for unsent input
 MATCH_CHARS = 48                  # message head/tail matched against the screen tail
 READY_STATES = ('idle', 'done')   # hc reports 'done' after a finished turn; both accept input
+STARTUP_POLLS = 31                # initial probe plus 30 one-second intervals by default
 
 
 class DeliveryFailure(Exception):
@@ -68,16 +71,24 @@ def agent_state(run, terminal):
     return data.get('state') == 'live', status.get('state'), data.get('turn') or 0
 
 
-def wait_stable_ready(run, terminal, *, stable_polls, idle_polls, interval):
+def wait_stable_ready(run, terminal, *, stable_polls, idle_polls, startup_polls, interval):
     """Poll hc get until status.state is a ready state (idle, or done) on stable_polls
     consecutive polls; return (state, turn) from the last poll."""
     streak = 0
-    for _ in range(idle_polls):
+    remaining_startup = startup_polls
+    while idle_polls > 0:
         live, state, turn = agent_state(run, terminal)
         if not live:
             raise DeliveryFailure(f'{terminal} is not live', 'gone')
         if state is None:
-            raise DeliveryFailure(f'{terminal} reports no agent status (plain shell?)', 'error')
+            remaining_startup -= 1
+            if remaining_startup <= 0:
+                hint = (f' after {startup_polls} startup polls' if startup_polls > 1 else '')
+                raise DeliveryFailure(f'{terminal} reports no agent status{hint} (plain shell?)', 'error')
+            time.sleep(interval)
+            continue
+        startup_polls = remaining_startup = 1  # missing status after detection is a delivery error
+        idle_polls -= 1
         if state in READY_STATES:
             streak += 1
             if streak >= stable_polls:
@@ -132,11 +143,12 @@ def unsent_input(screen, message):
     return bool(head) and (head in tail or end in tail)
 
 
-def deliver(run, terminal, message, *, stable_polls=2, idle_polls=300, send_retries=3,
+def deliver(run, terminal, message, *, stable_polls=2, idle_polls=300, startup_polls=1, send_retries=3,
             verify_polls=6, enter_retries=2, interval=1.0, read_lines=40):
     """Deliver one message to an agent terminal; return {'outcome', 'terminal', 'detail'}.
 
-    Waits for a stable ready state (idle, or done after a finished turn), sends once — with
+    Allows a newly launched terminal startup_polls to report agent status before waiting
+    for a stable ready state (idle, or done after a finished turn). Sends once — with
     the --if idle guard when idle, plain when done — then verifies submission (status turns
     working or the turn counter increments). Unsent input is submitted with Enter, never by
     re-pasting the message. Every retry count is bounded.
@@ -144,7 +156,8 @@ def deliver(run, terminal, message, *, stable_polls=2, idle_polls=300, send_retr
     try:
         for _ in range(send_retries + 1):
             state, turn = wait_stable_ready(run, terminal, stable_polls=stable_polls,
-                                            idle_polls=idle_polls, interval=interval)
+                                            idle_polls=idle_polls, startup_polls=startup_polls,
+                                            interval=interval)
             try:
                 send_once(run, terminal, message, state)
                 break
@@ -185,6 +198,8 @@ def main(argv=None, run=None):
                         help='destination directory for the copied prompt (worktree .implement-tasks dir)')
     parser.add_argument('--name', metavar='FILE', default='prompt.md',
                         help='copied prompt file name (default: prompt.md)')
+    parser.add_argument('--resume-run', type=Path, metavar='RUN_JSON',
+                        help='advance a starting Worker or Reviewer after verified prompt delivery')
     parser.add_argument('--message', metavar='TEXT',
                         help='deliver this short message directly (SHIP_PR handoff, correction pointer)')
     parser.add_argument('--stable-polls', type=int, default=2,
@@ -205,6 +220,13 @@ def main(argv=None, run=None):
 
     if bool(args.prompt_file) == bool(args.message):
         parser.error('pass exactly one of --prompt-file (with --dest-dir) or --message')
+    if args.resume_run:
+        if not args.prompt_file:
+            parser.error('--resume-run requires --prompt-file')
+        record = run_state.read(args.resume_run)
+        update = run_state.initial_prompt_update(record, args.terminal)
+        if update is None or record.get('task_id') != args.resume_run.parent.name:
+            parser.error(f'{args.resume_run} has no startup phase for {args.terminal}')
     if args.prompt_file:
         if not args.dest_dir:
             parser.error('--prompt-file requires --dest-dir')
@@ -222,7 +244,12 @@ def main(argv=None, run=None):
     result = deliver(run or hc_command, args.terminal, message, stable_polls=args.stable_polls,
                      idle_polls=args.idle_polls, send_retries=args.send_retries,
                      verify_polls=args.verify_polls, enter_retries=args.enter_retries,
-                     interval=args.interval, read_lines=args.read_lines)
+                     interval=args.interval, read_lines=args.read_lines,
+                     startup_polls=STARTUP_POLLS if args.resume_run else 1)
+    if result['outcome'] == 'submitted' and args.resume_run:
+        latest = run_state.read(args.resume_run)
+        if run_state.initial_prompt_update(latest, args.terminal) == update:
+            run_state.set_run(args.resume_run.parent.parent, record['task_id'], update)
     print(json.dumps(result, indent=2))
     return 0 if result['outcome'] == 'submitted' else 1
 
