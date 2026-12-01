@@ -1,11 +1,11 @@
 ---
 id: TASK-27
 title: 'implement-tasks: finish and sync_pr edge cases seen in three merges'
-status: In Progress
+status: Done
 assignee:
   - worker-task-27
 created_date: '2026-12-01T10:54:54Z'
-updated_date: '2026-12-01T12:48:56Z'
+updated_date: '2026-12-01T13:12:29Z'
 labels: []
 dependencies: []
 priority: low
@@ -20,7 +20,13 @@ Source: retro of the 2026-12-01 implement-tasks session in dkoleev/unity-mobile-
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A space.close answer of no space is treated as already closed and does not mark cleanup incomplete
-- [ ] #2 sync_pr.py replays local commits that only touch files under backlog/ (cards and archive) and still refuses commits that touch anything else
-- [ ] #3 After CI turns green the Runner checks the PR mergeStateStatus and, on a conflict, reports it and routes the conflict fix to the Worker before asking for approve
+- [x] #1 A space.close answer of no space is treated as already closed and does not mark cleanup incomplete
+- [x] #2 sync_pr.py replays local commits that only touch files under backlog/ (cards and archive) and still refuses commits that touch anything else
+- [x] #3 After CI turns green the Runner checks the PR mergeStateStatus and, on a conflict, reports it and routes the conflict fix to the Worker before asking for approve
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+finish treats no-space close as closed; sync_pr replays backlog/-only commits; ship checks mergeStateStatus after green CI and routes conflicts to the Worker. 54 runner and 6 sync_pr tests pass.
+<!-- SECTION:FINAL_SUMMARY:END -->
