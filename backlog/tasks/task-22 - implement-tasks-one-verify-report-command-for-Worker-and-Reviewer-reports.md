@@ -1,9 +1,11 @@
 ---
 id: TASK-22
 title: 'implement-tasks: one verify-report command for Worker and Reviewer reports'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - worker-task-22
 created_date: '2026-12-01T10:54:31Z'
+updated_date: '2026-12-01T11:30:05Z'
 labels: []
 dependencies: []
 priority: low
