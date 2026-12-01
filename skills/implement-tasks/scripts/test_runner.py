@@ -350,6 +350,14 @@ class ReviewTest(RunnerTest):
 
 
 class VerifyReportTest(RunnerTest):
+    REVIEW_SECTIONS = {
+        'Spec': 'No findings.',
+        'Standards': 'No findings.',
+        'Correctness': 'No findings.',
+        'Checks': '- File `src/login.py`',
+        'Approval reason': 'The diff touches a path that requires human approval.',
+    }
+
     def verify(self, role='reviewer', sha=WORK_SHA, token='rev-1', verdict=None):
         return self.runner().verify_report('TASK-7', role, sha, token, verdict)
 
@@ -358,16 +366,49 @@ class VerifyReportTest(RunnerTest):
         artifacts.mkdir(parents=True, exist_ok=True)
         (artifacts / name).write_text(contents, encoding='utf-8')
 
+    def review_report(self, **sections):
+        report = ''.join(f'## {heading}\n\n{body}\n\n' for heading, body in (self.REVIEW_SECTIONS | sections).items()
+                         if body is not None)
+        self.report('review-report.md', report)
+
     def setUp(self):
         super().setUp()
         self.set_run(submitted_sha=None, reviewed_sha=None, review_token='rev-1')
 
     def test_a_reviewer_pass_records_reviewed_sha_and_prints_the_diff_stat(self):
-        self.report('review-report.md')
+        self.review_report()
         self.fake.git = lambda words, where, base=self.fake.git: ' 1 file changed' if words[:2] == ['diff', '--stat']             else base(words, where)
         run = self.verify()
         self.assertEqual((run['reviewed_sha'], run['submitted_sha']), (WORK_SHA, None))
         self.assertTrue(self.fake.has('diff', '--stat', f'{BASE_SHA}...{WORK_SHA}'))
+
+    def test_reviewer_pass_requires_findings_or_an_explicit_clear_result_on_each_axis(self):
+        for axis in ('Spec', 'Standards', 'Correctness'):
+            for body in (None, ' '):
+                with self.subTest(axis=axis, body=body):
+                    self.review_report(**{axis: body})
+                    self.assertRefused(f'## {axis}')
+
+    def test_reviewer_pass_requires_an_approval_reason(self):
+        for reason in (None, '  '):
+            with self.subTest(reason=reason):
+                self.review_report(**{'Approval reason': reason})
+                self.assertRefused('## Approval reason')
+
+    def test_reviewer_pass_requires_a_checked_file_or_command(self):
+        for checks in (None, '', '- Tests passed.', '- Command `  `'):
+            with self.subTest(checks=checks):
+                self.review_report(Checks=checks)
+                self.assertRefused('## Checks')
+
+    def test_reviewer_pass_accepts_a_command_without_a_file_on_tui(self):
+        self.session(backend='tui')
+        self.review_report(Checks='- Command `python -m unittest` passed.',
+                           **{'Approval reason': 'The change satisfies the routine change rule.'})
+        with mock.patch.object(runner.run_state, 'state_dir', return_value=self.base), redirect_stdout(io.StringIO()):
+            self.assertEqual(runner.main(['verify-report', 'TASK-7', '--role', 'reviewer', '--verdict', 'pass',
+                                          '--sha', WORK_SHA, '--token', 'rev-1'], self.fake), 0)
+        self.assertEqual(self.run_record()['reviewed_sha'], WORK_SHA)
 
     def test_a_worker_ready_records_submitted_sha(self):
         self.report('ready-report.md')
@@ -425,7 +466,7 @@ class VerifyReportTest(RunnerTest):
 
     def test_refusals_record_nothing(self):
         self.assertRefused('review-report.md is missing')
-        self.report('review-report.md')
+        self.review_report()
         self.assertRefused('token wrong', token='wrong')
         self.assertRefused('differs from the reported sha', sha='x' * 40)
         self.fake.fail[('git', 'status')] = (0, ' M file', '')

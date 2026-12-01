@@ -419,12 +419,28 @@ class Runner:
             raise RunnerError(f'{task_id}: {report} is missing from {path.parent}')
         if noop:
             return self.verify_noop(task_id, head, worktree, path)
+        if role == 'reviewer':
+            self.verify_review_report(task_id, path)
         if role == 'worker' and not self.git('rev-list', '-n', '1', f"{run['base_sha']}..{head}", cwd=worktree):
             raise RunnerError(f'{task_id}: no new commit for ready; report noop with evidence if already satisfied')
         stat = self.git('diff', '--stat', f"{run['base_sha']}...{sha}", cwd=worktree)
         print(stat)
         changes = {'phase': 'implementing', 'notes': 'ready; next: Review Gate'} if run.get('phase') == 'noop' else {}
         return self.record(task_id, **{field: sha}, **changes)
+
+    def verify_review_report(self, task_id, path):
+        try:
+            report = path.read_text(encoding='utf-8-sig')
+        except (OSError, UnicodeError) as error:
+            raise RunnerError(f'{task_id}: could not read {path}: {error}') from error
+        parts = re.split(r'(?m)^(#{1,2} [^\n]+)\n?', report)
+        sections = {heading.rstrip(): body.strip() for heading, body in zip(parts[1::2], parts[2::2])}
+        for title in ('Spec', 'Standards', 'Correctness', 'Approval reason'):
+            if not sections.get(f'## {title}'):
+                raise RunnerError(f'{task_id}: {path.name} requires a nonempty ## {title} section')
+        checks = sections.get('## Checks', '')
+        if not re.search(r'(?m)^- (?:File|Command) `[^\S\n]*[^\s`][^`\n]*`', checks):
+            raise RunnerError(f'{task_id}: {path.name} requires a checked file or command in ## Checks')
 
     def verify_noop(self, task_id, head, worktree, path):
         try:

@@ -140,6 +140,8 @@ End the turn after sending so the peer can reply. If the peer is `working`, wait
 
 The Reviewer persists `{ "task_id", "review_depth", "round", "latest_sha", "pending_exchange", "verdict" }` in `$worktree_path/.implement-tasks/$task_id/review-state.json` so restarts never reset the 5-round cap.
 
+Before accepting a Reviewer pass on either backend, run `runner.py verify-report <task-id> --role reviewer --sha <reviewed-sha> --token <review-token>`. It records `reviewed_sha` only if `review-report.md` has findings or a clear result for each axis, at least one checked file or command under `## Checks`, and a nonempty `## Approval reason`. On refusal, ask the Reviewer to complete the report and resubmit before advancing. Read the approval reason against the project rules and the reported verification evidence when evaluating the Approval Gate.
+
 When the Runner verifies an `escalated` Reviewer report, record `phase=escalated` with `run_state.py set` before archiving or advancing the phase.
 
 ### Publish PR and verify GitHub Actions (`pr` delivery mode)
@@ -159,7 +161,7 @@ When `delivery_mode == "pr"`, once a task reaches `verdict=pass` (or verified `r
 
 On `pass` (and finished CI check in `pr` mode), `escalated`, OR verified `ready` with `review_skipped == true` (verified via completion line, token, and SHA), **always archive before any auto-merge or worktree removal**:
 
-1. Copy `$worktree_path/.implement-tasks/$task_id/review-state.json` (when review ran) and only artifacts explicitly listed in the reports (validating each source path resolves inside `$worktree_path`) into `<git-common-dir>/implement-tasks/<task-id>/artifacts/`.
+1. Copy `$worktree_path/.implement-tasks/$task_id/review-state.json` (when review ran), the verified `review-report.md` (on pass), and artifacts explicitly listed in the reports into `<git-common-dir>/implement-tasks/<task-id>/artifacts/`. Validate that each source path resolves inside `$worktree_path`.
 2. Write `<git-common-dir>/implement-tasks/<task-id>/summary.md` containing:
    - Task ID, title, verdict (`PASS`, `READY (REVIEW SKIPPED)`, or `ESCALATED`), and Approval Gate result (`auto` or `human`)
    - Delivery mode (`local` or `pr`), PR URL + `ci_status` (when `pr` mode), branch, `base..reviewed` SHA (or `base..submitted` SHA when review was skipped), Worker and Reviewer (if launched) harnesses/models/efforts used, Review Depth (with the raise reason when raised), and total correction rounds (or `Review skipped (<review_skip_reason>)`)
