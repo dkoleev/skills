@@ -37,6 +37,7 @@ class Fake:
         self.startup_polls = {}
         self.agent_script, self.screen = {}, {}
         self.enters, self.enter_fixes = 0, True
+        self.send_receipt = {}
 
     def __call__(self, argv, cwd=None):
         argv = [str(a) for a in argv]
@@ -53,6 +54,7 @@ class Fake:
         if tool == 'hc':
             if words[1] == 'send':
                 self.sends += 1
+                return 0, json.dumps(self.send_receipt), ''
             if words[1] == 'keys':
                 self.enters += 1
                 if self.enter_fixes:
@@ -566,6 +568,18 @@ class SendTest(RunnerTest):
         self.set_run(review_terminal_id=None)
         with self.assertRaisesRegex(runner.RunnerError, 'review_terminal_id is unset'):
             self.send(role='reviewer')
+
+    def test_the_send_receipt_is_the_turn_baseline_not_the_pre_send_snapshot(self):
+        # hc send can wait behind a person's draft: the pane starts done at N, that unrelated
+        # turn finishes before our text goes in, and the receipt reports done at N+1 — while
+        # our message is still unsent. The pre-send snapshot would count N+1 as success.
+        self.fake.agent_script['t-worker'] = [('done', 5), ('done', 6)]
+        self.fake.send_receipt = {'started': False, 'status': 'done', 'turn': 6}
+        self.fake.screen['t-worker'] = 'fix the login'
+        result = self.send()
+        self.assertEqual(result['outcome'], 'submitted')
+        self.assertEqual(self.fake.sends, 1)
+        self.assertEqual(self.fake.enters, 1)
 
     def test_the_cli_returns_zero_only_on_a_submitted_message(self):
         self.fake.agent_script['t-worker'] = [('working', 0)]

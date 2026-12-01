@@ -203,7 +203,14 @@ class Runner:
             raise RunnerError(f'{task_id}: {key} is unset; start the {role} first')
         try:
             _, state, turn = delivery.agent_state(self.run, terminal)
-            delivery.call(self.run, ['send', '--json', terminal, text], f'hc send {terminal}')
+            receipt = delivery.call(self.run, ['send', '--json', terminal, text], f'hc send {terminal}')
+            if isinstance(receipt, dict):
+                # The receipt snapshots the moment the text went in, after any unrelated turn
+                # the paste waited behind, so its status/turn is the baseline when hc provides it.
+                if isinstance(receipt.get('status'), str):
+                    state = receipt['status']
+                if isinstance(receipt.get('turn'), int):
+                    turn = receipt['turn']
             result = {'outcome': 'submitted', 'terminal': terminal, 'detail': text, 'was': state}
             if self.verify_sent(terminal, state, turn, verify_polls, interval):
                 return result
