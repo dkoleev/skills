@@ -45,7 +45,7 @@ def ps_quote(value):
     return pieces[0] if len(pieces) == 1 and pieces[0][0] == "'" else '(' + '+'.join(["''", *pieces]) + ')'
 
 
-# harness -> (leading flags, model flag, effort flag or codex -c template); see references/harnesses.md
+# harness -> (leading flags, model flag, effort flag or codex -c template); see references/launch-matrix.md
 LAUNCH = {
     'codex': (['--dangerously-bypass-approvals-and-sandbox', '--no-daemon'], '-m', ['-c', 'model_reasoning_effort="{}"']),
     'claude': (['--dangerously-skip-permissions'], '--model', ['--effort', '{}']),
