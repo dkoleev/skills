@@ -37,7 +37,10 @@ def ps_quote(value):
     value = re.sub(r'(\\*)"', lambda m: m[1] * 2 + '\\"', value)  # 5.1 does not escape embedded quotes itself
     if re.search(r'\s', value):
         value = re.sub(r'(\\+)$', lambda m: m[1] * 2, value)  # 5.1 wraps it in quotes; a final backslash would eat the closer
-    return "'" + re.sub('([\'\u2018\u2019\u201a\u201b])', r'\1\1', value) + "'"
+    # Typographic quotes are syntax to an outer PowerShell too, so the script stays ASCII and builds them with [char].
+    pieces = [f'[char]{ord(piece)}' if piece in '\u2018\u2019\u201a\u201b' else "'" + piece.replace("'", "''") + "'"
+              for piece in re.split('([\u2018\u2019\u201a\u201b])', value) if piece]
+    return pieces[0] if len(pieces) == 1 and pieces[0][0] == "'" else '(' + '+'.join(["''", *pieces]) + ')'
 
 
 # harness -> (leading flags, model flag, effort flag or codex -c template); see references/harnesses.md

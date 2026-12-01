@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -228,10 +229,12 @@ class LaunchTest(RunnerTest):
     def test_powershell_passes_values_to_a_native_program_unchanged(self):
         code = 'import sys,json;print(json.dumps(sys.argv[1:], ensure_ascii=True))'
         for value in ('Claude Sonnet', '@alias', 'it’s', "it's", 'a"b', 'a "b c" d', 'x\\', 'x y\\', '$x `y', '%PATH%'):
-            done = subprocess.run(['powershell', '-NoLogo', '-Command',
-                                   f'& "{sys.executable}" -c "{code}" ' + runner.ps_quote(value)],
-                                  capture_output=True, text=True)
-            self.assertEqual(json.loads(done.stdout), [value], done.stderr)
+            inner = ['powershell', '-NoLogo', '-Command', f'& "{sys.executable}" -c "{code}" ' + runner.ps_quote(value)]
+            # Herdr Desktop wraps the argv in single-quoted literals inside an outer pwsh.
+            outer = ['pwsh', '-NoProfile', '-Command', '& ' + ' '.join("'" + p.replace("'", "''") + "'" for p in inner)]
+            for argv in (inner, *([outer] if shutil.which('pwsh') else [])):
+                done = subprocess.run(argv, capture_output=True, text=True)
+                self.assertEqual(json.loads(done.stdout), [value], f'{argv[0]}: {done.stderr}')
 
     def test_a_json_quoted_model_keeps_its_parsed_text(self):
         self.dispatch_cli('worker_harness=pi', 'worker_model="123"')
