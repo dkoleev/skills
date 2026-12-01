@@ -3,9 +3,11 @@ id: TASK-23
 title: >-
   implement-tasks: dispatch and review wait for the harness before delivering
   the prompt
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - worker-task-23
 created_date: '2026-12-01T10:54:37Z'
+updated_date: '2026-12-01T11:40:06Z'
 labels: []
 dependencies: []
 priority: low
