@@ -4,3 +4,4 @@
 .zcode/
 skills-lock.json
 __pycache__/
+.crush/
