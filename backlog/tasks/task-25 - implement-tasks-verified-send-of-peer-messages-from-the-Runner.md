@@ -1,11 +1,11 @@
 ---
 id: TASK-25
 title: 'implement-tasks: verified send of peer messages from the Runner'
-status: In Progress
+status: Done
 assignee:
   - worker-task-25
 created_date: '2026-12-01T10:54:46Z'
-updated_date: '2026-12-01T12:18:32Z'
+updated_date: '2026-12-01T12:41:53Z'
 labels: []
 dependencies: []
 priority: low
@@ -20,6 +20,12 @@ Source: retro of the 2026-12-01 implement-tasks session in dkoleev/unity-mobile-
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 After runner.py send the target pane is working, or the command reports that the message is still unsent
-- [ ] #2 A pane that is already working receives the message without a duplicate Enter
+- [x] #1 After runner.py send the target pane is working, or the command reports that the message is still unsent
+- [x] #2 A pane that is already working receives the message without a duplicate Enter
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Added runner.py send: sends once, verifies the pane started working via the hc send receipt, presses Enter once when the text is unsent.
+<!-- SECTION:FINAL_SUMMARY:END -->
