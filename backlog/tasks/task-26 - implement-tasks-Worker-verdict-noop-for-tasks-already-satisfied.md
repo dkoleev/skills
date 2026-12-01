@@ -1,11 +1,11 @@
 ---
 id: TASK-26
 title: 'implement-tasks: Worker verdict noop for tasks already satisfied'
-status: In Progress
+status: Done
 assignee:
   - worker-task-26
 created_date: '2026-12-01T10:54:49Z'
-updated_date: '2026-12-01T12:18:41Z'
+updated_date: '2026-12-01T12:45:55Z'
 labels: []
 dependencies: []
 priority: low
@@ -20,7 +20,13 @@ Source: retro of the 2026-12-01 implement-tasks session in dkoleev/unity-mobile-
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A Worker that finds every acceptance criterion already met can report noop with evidence per criterion
-- [ ] #2 The Runner accepts noop without a commit, shows it in the Status Pane, and offers closing the task and cleaning the worktree
-- [ ] #3 A ready report with no new commit and no noop evidence is still rejected
+- [x] #1 A Worker that finds every acceptance criterion already met can report noop with evidence per criterion
+- [x] #2 The Runner accepts noop without a commit, shows it in the Status Pane, and offers closing the task and cleaning the worktree
+- [x] #3 A ready report with no new commit and no noop evidence is still rejected
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Added verdict=noop for Workers: per-criterion evidence, accepted without a commit, shown in the Status Pane; ready with no new commit is still rejected.
+<!-- SECTION:FINAL_SUMMARY:END -->
