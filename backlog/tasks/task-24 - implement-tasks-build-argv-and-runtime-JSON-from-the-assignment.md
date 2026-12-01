@@ -1,11 +1,11 @@
 ---
 id: TASK-24
 title: 'implement-tasks: build argv and runtime JSON from the assignment'
-status: In Progress
+status: Done
 assignee:
   - worker-task-24
 created_date: '2026-12-01T10:54:41Z'
-updated_date: '2026-12-01T11:41:02Z'
+updated_date: '2026-12-01T12:10:05Z'
 labels: []
 dependencies: []
 priority: low
@@ -20,7 +20,13 @@ Source: retro of the 2026-12-01 implement-tasks session in dkoleev/unity-mobile-
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 dispatch with worker_harness, worker_model and worker_effort launches claude, codex and pi Workers without a hand-written --argv
-- [ ] #2 routing.py select reports the same active counts as the Run Records without a --runtime payload for them
-- [ ] #3 An explicit --argv still overrides the generated one
+- [x] #1 dispatch with worker_harness, worker_model and worker_effort launches claude, codex and pi Workers without a hand-written --argv
+- [x] #2 routing.py select reports the same active counts as the Run Records without a --runtime payload for them
+- [x] #3 An explicit --argv still overrides the generated one
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+dispatch and review build the launch argv from harness, model and effort (claude, codex, pi; PowerShell-wrapped on Windows); explicit --argv still overrides; routing.py select reads active counts from the Run Records, with --runtime as an optional overlay. 64 runner tests pass.
+<!-- SECTION:FINAL_SUMMARY:END -->
