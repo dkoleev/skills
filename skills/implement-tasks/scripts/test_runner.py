@@ -47,6 +47,8 @@ class Fake:
                 self.sends += 1
             if words[1] == 'get':
                 return 0, json.dumps({'state': 'live', 'status': {'state': 'idle'}, 'turn': self.sends}), ''
+            if words[1] == 'read' and words[-1] == 't-worker':
+                return 0, json.dumps({'text': 'working\nTokens: 7.45M in / 12k out'}), ''
             return 0, '{}', ''
         if tool == 'herdr-app':
             return 0, self.herdr(argv[1:]), ''
@@ -299,6 +301,19 @@ class FinishTest(RunnerTest):
         self.assertTrue(self.fake.has(sys.executable, str(runner.SCRIPTS / 'sync_pr.py'), str(self.repo), 'main'))
         self.assertTrue(self.fake.has('push', 'origin', 'main'))
         self.assertEqual(run['merge_sha'], MERGE_SHA)
+
+    def test_finish_records_phase_timestamps_and_usage_in_run_and_summary(self):
+        self.set_run(worker_harness='codex', reviewer_harness='codex')
+        runner.run_state.set_run(self.base, 'TASK-7', {'phase': 'implementing'})
+        runner.run_state.set_run(self.base, 'TASK-7', {'phase': 'reviewing'})
+        run = self.runner().finish('TASK-7')
+        self.assertEqual([e['phase'] for e in run['phase_log']], ['implementing', 'reviewing', 'done'])
+        self.assertEqual(run['worker_usage'], 'Tokens: 7.45M in / 12k out')
+        self.assertEqual(run['reviewer_usage'], 'unavailable')
+        summary = (self.base / 'TASK-7/summary.md').read_text()
+        self.assertIn('**implementing:**', summary)
+        self.assertIn('**Worker usage:** Tokens: 7.45M in / 12k out', summary)
+        self.assertIn('**Reviewer usage:** unavailable', summary)
 
     def test_a_dirty_card_blocks_finish_before_the_merge(self):
         self.fake.fail[('git', 'status', '--porcelain', '--')] = (0, ' M card', '')

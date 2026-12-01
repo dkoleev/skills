@@ -3,9 +3,10 @@ id: TASK-21
 title: >-
   implement-tasks: record phase timestamps and token/cost per role in the Run
   Record
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01T10:54:27Z'
+updated_date: '2026-12-01T11:13:18Z'
 labels: []
 dependencies: []
 priority: low
@@ -20,7 +21,13 @@ Source: retro of the 2026-12-01 implement-tasks session in dkoleev/unity-mobile-
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The Run Record of a run that goes dispatch, review, ship, finish contains a timestamp for each phase it passed through
-- [ ] #2 The Run Record contains per-role input and output tokens or cost when the harness pane exposes them, and records unavailable otherwise
-- [ ] #3 summary.md lists phase durations and token or cost per role
+- [x] #1 The Run Record of a run that goes dispatch, review, ship, finish contains a timestamp for each phase it passed through
+- [x] #2 The Run Record contains per-role input and output tokens or cost when the harness pane exposes them, and records unavailable otherwise
+- [x] #3 summary.md lists phase durations and token or cost per role
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+run_state.set_run appends {phase, ts} to run.json phase_log on each phase change. runner.finish captures the last token/cost line of the Worker and Reviewer panes before cleanup (worker_usage/reviewer_usage, 'unavailable' otherwise) and appends a Run Metrics section (phase durations, usage) to summary.md; status.md renders the same. Verified by new FinishTest and the full script test suite (52 OK). Risk: usage detection is a regex (tokens|cost|$digit) over the last 300 pane lines, so harness UIs not showing such a line yield 'unavailable'.
+<!-- SECTION:FINAL_SUMMARY:END -->

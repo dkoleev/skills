@@ -25,6 +25,7 @@ import run_state
 
 SCRIPTS = Path(__file__).resolve().parent
 READY_CI = ('pass', 'no-checks')
+USAGE = re.compile(r'tokens?|\$\d|cost', re.I)
 
 
 class RunnerError(Exception):
@@ -131,6 +132,20 @@ class Runner:
                 f"{template} prompt not delivered to {terminal} ({result['outcome']}): {result['detail']}. "
                 f'Retry: python "{SCRIPTS / "deliver.py"}" {terminal} --prompt-file "{dest}" '
                 f'--dest-dir "{dest.parent}" --name {name}')
+
+    def capture_usage(self, task_id):
+        """Save the last token/cost line on each role's pane before it is closed; 'unavailable' when none shows."""
+        run, found = self.load(task_id), {}
+        for prefix, key in (('worker', 'worker_terminal_id'), ('reviewer', 'review_terminal_id')):
+            if not run.get(key):
+                continue
+            try:
+                text = delivery.read_screen(self.run, run[key], 300)
+            except delivery.DeliveryFailure:
+                text = ''
+            hits = [line.strip() for line in text.splitlines() if USAGE.search(line)]
+            found[f'{prefix}_usage'] = hits[-1] if hits else 'unavailable'
+        return found
 
     def trust_prompt(self, terminal):
         """Confirm a workspace trust dialog (agy and others ask on first launch); False for any other block."""
@@ -366,6 +381,7 @@ class Runner:
                 raise RunnerError(f"PR head {pr['headRefOid'][:7]} / CI {run.get('ci_status')} is not the verified "
                                   f'green commit {target[:7]}; re-run ship --watch-only')
 
+        usage = self.capture_usage(task_id)
         archived = self.archive(task_id, worktree)
         try:
             merge_sha = self.merge_pr(run, pr, target) if pr_mode else self.merge_local(target, verify)
@@ -386,7 +402,9 @@ class Runner:
         run_state.merge_session(self.base, {'base_sha': done_sha})
         self.session['base_sha'] = done_sha
         self.record(task_id, phase='done', merge_sha=merge_sha, done_commit_sha=done_sha,
-                    archived_files=archived, notes='merged; cleaning up')
+                    archived_files=archived, notes='merged; cleaning up', **usage)
+        with (self.base / task_id / 'summary.md').open('a', encoding='utf-8') as summary:
+            summary.write('\n## Run Metrics\n\n' + '\n'.join(run_state.metrics(self.load(task_id))) + '\n')
         if keep:
             return self.record(task_id, notes='merged; workspace kept open on request')
         return self.cleanup(task_id)

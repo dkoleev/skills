@@ -81,6 +81,21 @@ def row(run):
     return f"| {run['task_id']} | {run.get('phase', '—')} | {harness} | {rounds} | {sha} | {pr} | {notes} |"
 
 
+def metrics(run):
+    """Markdown bullets: time spent per phase and the usage line captured from each role's pane."""
+    log = run.get('phase_log', [])
+    lines = []
+    for a, b in zip(log, log[1:]):
+        seconds = (datetime.fromisoformat(b['ts']) - datetime.fromisoformat(a['ts'])).total_seconds()
+        lines.append(f"- **{a['phase']}:** {int(seconds // 60)}m {int(seconds % 60):02d}s")
+    if log:
+        lines.append(f"- **{log[-1]['phase']}:** since {log[-1]['ts']}")
+    for prefix in ('worker', 'reviewer'):
+        if run.get(f'{prefix}_harness'):
+            lines.append(f"- **{prefix.capitalize()} usage:** {run.get(f'{prefix}_usage') or 'unavailable'}")
+    return lines
+
+
 def render(base):
     session = read(base / 'session.json')
     runs = [read(base / task / 'run.json') for task in session.get('tasks', [])]
@@ -111,6 +126,11 @@ def render(base):
                 summary = (base / run['task_id'] / 'summary.md').as_uri()
                 lines.append(f"- **{run['task_id']}:** {run.get('approval_reason') or run.get('notes') or 'see summary'}"
                              f" · [summary.md]({summary}) · `approve {run['task_id']}`")
+    timed = [run for run in runs if run.get('phase_log')]
+    if timed:
+        lines += ['', '## Run Metrics']
+        for run in timed:
+            lines += ['', f"**{run['task_id']}**", *metrics(run)]
     if session.get('skipped'):
         lines += ['', '## Skipped & Deferred', '', *(f'- {reason}' for reason in session['skipped'])]
     path = base / 'status.md'
@@ -168,6 +188,8 @@ def set_run(base, task_id, values):
         or 'escalated' in (old.get('phase'), new.get('phase'))
     )
     now = datetime.now(timezone.utc).isoformat()
+    if new.get('phase') != old.get('phase'):
+        new['phase_log'] = [*old.get('phase_log', []), {'phase': new.get('phase'), 'ts': now}]
     for prefix in ('worker', 'reviewer'):
         if any(new.get(f'{prefix}_{key}') != old.get(f'{prefix}_{key}') for key in ('harness', 'model')):
             new[f'{prefix}_assigned_at'] = now
