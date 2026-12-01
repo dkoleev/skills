@@ -3,9 +3,11 @@ id: TASK-28
 title: >-
   implement-tasks: Reviewer must write a report; Runner rejects a pass without
   one
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - worker-task-28
 created_date: '2026-12-01T10:54:58Z'
+updated_date: '2026-12-01T12:49:08Z'
 labels: []
 dependencies: []
 priority: low
