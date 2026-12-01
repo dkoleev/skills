@@ -1,9 +1,11 @@
 ---
 id: TASK-27
 title: 'implement-tasks: finish and sync_pr edge cases seen in three merges'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - worker-task-27
 created_date: '2026-12-01T10:54:54Z'
+updated_date: '2026-12-01T12:48:56Z'
 labels: []
 dependencies: []
 priority: low
