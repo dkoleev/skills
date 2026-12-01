@@ -3,13 +3,16 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import shutil
 import subprocess
+import shlex
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -31,6 +34,7 @@ class Fake:
         self.test, self.calls, self.fail, self.sends = test, [], {}, 0
         self.ci = (0, 'All checks passed', '')
         self.pr_head = WORK_SHA
+        self.startup_polls = {}
 
     def __call__(self, argv, cwd=None):
         argv = [str(a) for a in argv]
@@ -48,6 +52,10 @@ class Fake:
             if words[1] == 'send':
                 self.sends += 1
             if words[1] == 'get':
+                terminal = words[-1]
+                if self.startup_polls.get(terminal, 0) > 0:
+                    self.startup_polls[terminal] -= 1
+                    return 0, '{"state": "live", "status": null}', ''
                 return 0, json.dumps({'state': 'live', 'status': {'state': 'idle'}, 'turn': self.sends}), ''
             if words[1] == 'read' and words[-1] == 't-worker':
                 return 0, json.dumps({'text': 'working\nTokens: 7.45M in / 12k out'}), ''
@@ -146,8 +154,45 @@ class RunnerTest(unittest.TestCase):
         return self.runner().dispatch('TASK-7', ['codex', '--no-daemon'],
                                       {'worker_harness': 'codex', 'worker_model': 'gpt', 'worker_effort': 'high'})
 
+    def review(self):
+        return self.runner().review('TASK-7', ['claude'], {'reviewer_harness': 'claude'})
+
+    def assert_delivery_retry(self, launch, terminal, phase, next_phase, note):
+        self.fake.startup_polls[terminal] = 1000
+        with self.assertRaisesRegex(runner.RunnerError, r'no agent status.*Retry: python .*deliver\.py') as caught:
+            launch()
+        self.assertEqual(self.fake.sends, 0)
+        self.assertEqual(self.run_record()['phase'], phase)
+        self.assertFalse(self.fake.has('herdr-app', 'do', 'space.close'))
+        self.assertFalse(self.fake.has('herdr-app', 'do', 'pane.close'))
+        self.assertFalse(self.fake.has('worktree', 'remove'))
+        status = self.base / 'status.md'
+        self.assertIn('prompt undelivered', status.read_text(encoding='utf-8'))
+
+        self.fake.startup_polls[terminal] = 4
+        args = shlex.split(str(caught.exception).split('Retry: ', 1)[1])[2:]
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(runner.delivery.main([*args, '--interval', '0'], run=self.fake), 0)
+        self.assertEqual(self.fake.sends, 1)
+        run = self.run_record()
+        self.assertEqual((run['phase'], run['notes']), (next_phase, note))
+        rendered = status.read_text(encoding='utf-8')
+        self.assertIn(f'| TASK-7 | {next_phase} |', rendered)
+        self.assertIn(note, rendered)
+        self.assertNotIn('prompt undelivered', rendered)
+        return run
+
 
 class DispatchTest(RunnerTest):
+    def test_dispatch_waits_for_the_worker_harness(self):
+        self.fake.startup_polls['t-worker'] = 4
+        self.assertEqual(self.dispatch()['phase'], 'implementing')
+        self.assertEqual(self.fake.sends, 1)
+
+    def test_worker_startup_timeout_leaves_the_worktree_open_and_retry_refreshes_status(self):
+        self.assert_delivery_retry(self.dispatch, 't-worker', 'starting', 'implementing',
+                                   'waiting for the ready report')
+
     def test_dispatch_commits_the_card_creates_the_worktree_and_delivers_the_prompt(self):
         run = self.dispatch()
 
@@ -255,6 +300,18 @@ class LaunchTest(RunnerTest):
 
 
 class ReviewTest(RunnerTest):
+    def test_review_waits_for_the_reviewer_harness(self):
+        self.set_run(reviewed_sha=None)
+        self.fake.startup_polls['t-review'] = 4
+        self.assertEqual(self.review()['phase'], 'reviewing')
+        self.assertEqual(self.fake.sends, 1)
+
+    def test_reviewer_startup_timeout_leaves_the_pane_open_and_retry_starts_round_zero(self):
+        self.set_run(reviewed_sha=None, round=3)
+        run = self.assert_delivery_retry(self.review, 't-review', 'review_starting', 'reviewing',
+                                         'waiting for the Reviewer verdict')
+        self.assertEqual(run['round'], 0)
+
     def test_review_splits_the_worker_pane_and_delivers_the_review_prompt(self):
         self.set_run(reviewed_sha=None)
         run = self.runner().review('TASK-7', ['claude'], {'reviewer_harness': 'claude'})

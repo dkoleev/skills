@@ -178,6 +178,16 @@ def merge_session(base, values):
     return publish(base)
 
 
+def initial_prompt_update(run, terminal):
+    """State changes for verified delivery to the terminal currently starting."""
+    phase = run.get('phase')
+    if phase == 'starting' and terminal == run.get('worker_terminal_id'):
+        return {'phase': 'implementing', 'notes': 'waiting for the ready report'}
+    if phase == 'review_starting' and terminal == run.get('review_terminal_id'):
+        return {'phase': 'reviewing', 'round': 0, 'notes': 'waiting for the Reviewer verdict'}
+    return None
+
+
 def set_run(base, task_id, values):
     run_path = base / task_id / 'run.json'
     old = read(run_path)
