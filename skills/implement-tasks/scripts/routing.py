@@ -291,7 +291,8 @@ def active_usage(common_dir):
         for role in roles if phase in ACTIVE_PHASES else ():
             harness = run.get(f'{role}_harness')
             if harness:
-                key = (harness, run.get(f'{role}_model'))
+                model = run.get(f'{role}_model')
+                key = (harness, None if model is None else str(model))
                 harnesses[harness] = harnesses.get(harness, 0) + 1
                 models[key] = models.get(key, 0) + 1
     return {'harnesses': {name: {'active': count} for name, count in harnesses.items()},
@@ -636,6 +637,7 @@ def main():
                                         capture_output=True, text=True, check=True).stdout.strip()
                 if not isinstance(runtime, dict):
                     raise ValueError('Expected a runtime routing object.')
+                Runtime(runtime)
                 runtime = with_active(active_usage(common), runtime)
                 result = select(config, arguments.matches, arguments.role, runtime, assignments(common))
             print(json.dumps(result))

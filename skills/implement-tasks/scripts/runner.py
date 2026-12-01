@@ -46,9 +46,6 @@ def build_argv(harness, model, effort, windows=os.name == 'nt'):
     if harness not in LAUNCH:
         raise RunnerError(f'no launch recipe for harness {harness!r}; pass --argv')
     flags, model_flag, effort_flag = LAUNCH[harness]
-    for value in (model, effort):
-        if value is not None and not SAFE.fullmatch(str(value)):
-            raise RunnerError(f'unsafe launch value {value!r}; pass --argv')
     argv = [harness]
     if model is not None:
         argv += [model_flag, str(model)]
@@ -59,7 +56,7 @@ def build_argv(harness, model, effort, windows=os.name == 'nt'):
         return argv
     # PowerShell single quotes keep codex's embedded double quotes intact.
     return ['powershell', '-NoLogo', '-Command',
-            ' '.join(f"'{part}'" if '"' in part else part for part in argv)]
+            ' '.join(part if SAFE.fullmatch(part) else "'" + part.replace("'", "''") + "'" for part in argv)]
 
 
 def command(argv, cwd=None):
@@ -617,6 +614,10 @@ def main(argv=None, run=command):
             result = runner.status_pane()
         elif args.command in ('dispatch', 'review'):
             assignment = run_state.parse_pairs(args.pairs)
+            for pair in args.pairs:  # model and effort are text; parse_pairs would turn `123` into an integer
+                key, _, raw = pair.partition('=')
+                if key.endswith(('_model', '_effort')) and assignment[key] is not None:
+                    assignment[key] = raw
             if args.argv is None:
                 role = 'worker' if args.command == 'dispatch' else 'reviewer'
                 if not assignment.get(f'{role}_harness'):

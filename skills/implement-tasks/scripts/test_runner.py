@@ -217,10 +217,14 @@ class LaunchTest(RunnerTest):
         self.assertEqual(runner.build_argv('codex', 'gpt-5', 'high'.upper(), windows=True)[-1],
                          "codex -m gpt-5 -c 'model_reasoning_effort=\"HIGH\"' "
                          "--dangerously-bypass-approvals-and-sandbox --no-daemon")
-        with self.assertRaises(runner.RunnerError):
-            runner.build_argv('codex', 'x"; calc', 'low')
+        self.assertEqual(runner.build_argv('pi', "Claude O'Sonnet", None, windows=True)[-1],
+                         "pi --model 'Claude O''Sonnet' --approve")
         with self.assertRaises(runner.RunnerError):
             runner.build_argv('crush', None, None)
+
+    def test_numeric_model_text_is_recorded_as_text(self):
+        self.dispatch_cli('worker_harness=pi', 'worker_model=123', 'worker_effort=high')
+        self.assertEqual(self.run_record()['worker_model'], '123')
 
     def test_dispatch_builds_argv_from_the_assignment_unless_overridden(self):
         self.dispatch_cli('worker_harness=claude', 'worker_model=opus', 'worker_effort=high')

@@ -433,6 +433,12 @@ class RoutingWorkflow(unittest.TestCase):
         subprocess.run([sys.executable, str(ROUTING.parent / 'run_state.py'), 'set', 'TASK-1', 'worker_harness=codex',
                         'worker_model=first', 'phase=implementing'], cwd=self.repo, check=True, capture_output=True)
         self.assertEqual(self.selection('worker', 1)['assignment']['harness'], 'claude')
+        for bad in ({'harnesses': []}, {'models': None}, {'models': [{'harness': 'x'}, {'harness': 'codex', 'model': 'first'}]}):
+            result = self.command('select', '--role', 'worker', '--runtime', '--matches', '1', input=json.dumps(bad))
+            self.assertEqual((result.returncode, 'Traceback' in result.stderr), (2, False))
+        subprocess.run([sys.executable, str(ROUTING.parent / 'run_state.py'), 'set', 'TASK-2', 'worker_harness=pi',
+                        'worker_model=123', 'phase=implementing'], cwd=self.repo, check=True, capture_output=True)
+        self.assertEqual(self.selection('worker', 1)['status'], 'selected')
         only = {'allowed_harnesses': ['codex'], 'harnesses': {'codex': {'capacity': 1}}}
         self.assertIn('at capacity', self.selection('worker', 1, runtime=only)['reason'])
         only['harnesses']['codex']['active'] = 0
