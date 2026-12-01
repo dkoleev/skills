@@ -419,6 +419,26 @@ class RoutingWorkflow(unittest.TestCase):
         self.assertEqual(reopened['config']['launch_notes'], form['config']['launch_notes'])
         self.assertEqual(self.request('preview', reopened)['markdown'], preview)
 
+    def test_active_counts_come_from_the_run_records(self):
+        self.start_editor()
+        form = self.request('state')
+        codex = {'harness': 'codex', 'model': 'first'}
+        claude = {'harness': 'claude', 'model': 'second'}
+        config = form['config']
+        config['harnesses'] = ['codex', 'claude']
+        config['pool'] = [codex, claude]
+        config['rules'][0]['candidates'] = [{**model, 'effort': 'medium'} for model in (codex, claude)]
+        self.request('save', form)
+        self.assertEqual(self.selection('worker', 1)['assignment']['harness'], 'codex')
+        subprocess.run([sys.executable, str(ROUTING.parent / 'run_state.py'), 'set', 'TASK-1', 'worker_harness=codex',
+                        'worker_model=first', 'phase=implementing'], cwd=self.repo, check=True, capture_output=True)
+        self.assertEqual(self.selection('worker', 1)['assignment']['harness'], 'claude')
+        only = {'allowed_harnesses': ['codex'], 'harnesses': {'codex': {'capacity': 1}}}
+        self.assertIn('at capacity', self.selection('worker', 1, runtime=only)['reason'])
+        only['harnesses']['codex']['active'] = 0
+        only['models'] = [{'harness': 'codex', 'model': 'first', 'active': 0}]
+        self.assertEqual(self.selection('worker', 1, runtime=only)['assignment']['harness'], 'codex')
+
     def test_live_capacity_and_one_run_filters_apply_within_the_first_rule(self):
         self.start_editor()
         form = self.request('state')

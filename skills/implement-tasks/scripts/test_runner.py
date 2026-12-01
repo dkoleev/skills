@@ -200,6 +200,38 @@ class DispatchTest(RunnerTest):
             self.dispatch()
 
 
+class LaunchTest(RunnerTest):
+    def space_argv(self):
+        return next(json.loads(c[3])['argv'] for c in self.fake.calls if c[:3] == ['herdr-app', 'do', 'space.new'])
+
+    def dispatch_cli(self, *args):
+        with mock.patch.object(runner.run_state, 'state_dir', return_value=self.base):
+            self.assertEqual(runner.main(['dispatch', 'TASK-7', *args], self.fake), 0)
+
+    def test_argv_follows_the_launch_matrix(self):
+        self.assertEqual(runner.build_argv('claude', 'opus', 'max', windows=False),
+                         ['claude', '--model', 'opus', '--effort', 'max', '--dangerously-skip-permissions'])
+        self.assertEqual(runner.build_argv('pi', 'zai/glm-5.3', 'default', windows=False),
+                         ['pi', '--model', 'zai/glm-5.3', '--approve'])
+        self.assertEqual(runner.build_argv('codex', None, None, windows=False)[0], 'codex')
+        self.assertEqual(runner.build_argv('codex', 'gpt-5', 'high'.upper(), windows=True)[-1],
+                         "codex -m gpt-5 -c 'model_reasoning_effort=\"HIGH\"' "
+                         "--dangerously-bypass-approvals-and-sandbox --no-daemon")
+        with self.assertRaises(runner.RunnerError):
+            runner.build_argv('codex', 'x"; calc', 'low')
+        with self.assertRaises(runner.RunnerError):
+            runner.build_argv('crush', None, None)
+
+    def test_dispatch_builds_argv_from_the_assignment_unless_overridden(self):
+        self.dispatch_cli('worker_harness=claude', 'worker_model=opus', 'worker_effort=high')
+        self.assertEqual(self.space_argv(), runner.build_argv('claude', 'opus', 'high'))
+        self.fake.calls.clear()
+        (self.base / 'TASK-7/run.json').unlink()
+        __import__('shutil').rmtree(self.worktree)
+        self.dispatch_cli('--argv', '["my","cmd"]', 'worker_harness=claude')
+        self.assertEqual(self.space_argv(), ['my', 'cmd'])
+
+
 class ReviewTest(RunnerTest):
     def test_review_splits_the_worker_pane_and_delivers_the_review_prompt(self):
         self.set_run(reviewed_sha=None)
