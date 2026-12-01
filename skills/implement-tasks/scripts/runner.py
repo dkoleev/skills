@@ -295,6 +295,28 @@ class Runner:
             raise
         return self.record(task_id, phase='reviewing', round=0, notes='waiting for the Reviewer verdict')
 
+    def verify_report(self, task_id, role, sha, token):
+        """Check a Worker ready or Reviewer pass report against the Run Record and worktree, then record the SHA."""
+        run = self.load(task_id)
+        key, report, field = (('impl_token', 'ready-report.md', 'submitted_sha') if role == 'worker'
+                              else ('review_token', 'review-report.md', 'reviewed_sha'))
+        for need in (key, 'worktree_path', 'base_sha'):
+            if not run.get(need):
+                raise RunnerError(f'{task_id}: {need} is unset in the Run Record')
+        if token != run[key]:
+            raise RunnerError(f'{task_id}: token {token} does not match the recorded {key}')
+        worktree = Path(run['worktree_path'])
+        head = self.git('rev-parse', 'HEAD', cwd=worktree)
+        if head != sha:
+            raise RunnerError(f'{task_id}: worktree HEAD {head[:7]} differs from the reported sha {sha[:7]}')
+        if self.git('status', '--porcelain', cwd=worktree):
+            raise RunnerError(f'{task_id}: {worktree} has uncommitted changes')
+        if not (worktree / '.implement-tasks' / task_id / report).is_file():
+            raise RunnerError(f'{task_id}: {report} is missing from {worktree / ".implement-tasks" / task_id}')
+        stat = self.git('diff', '--stat', f"{run['base_sha']}...{sha}", cwd=worktree)
+        print(stat)
+        return self.record(task_id, **{field: sha})
+
     # -- ship -------------------------------------------------------------------------------------
 
     def ship(self, task_id, watch_only=False, timeout=900.0):
@@ -538,6 +560,12 @@ def main(argv=None, run=command):
         sub.add_argument('task_id')
         sub.add_argument('--argv', required=True, help=f'JSON launch argv for the {role} harness')
         sub.add_argument('pairs', nargs='*', help=f'assignment fields, e.g. {role}_harness=codex {role}_model=...')
+    verify = commands.add_parser('verify-report', help='check a Worker ready or Reviewer pass report, then record '
+                                                       'submitted_sha or reviewed_sha')
+    verify.add_argument('task_id')
+    verify.add_argument('--role', required=True, choices=('worker', 'reviewer'))
+    verify.add_argument('--sha', required=True)
+    verify.add_argument('--token', required=True)
     ship = commands.add_parser('ship', help='send SHIP_PR, verify the PR head against the verified SHA, watch CI')
     ship.add_argument('task_id')
     ship.add_argument('--watch-only', action='store_true', help='skip the handoff; re-verify the PR and watch CI')
@@ -561,6 +589,8 @@ def main(argv=None, run=command):
             if not (isinstance(launch, list) and launch):
                 raise RunnerError('--argv must be a non-empty JSON list')
             result = getattr(runner, args.command)(args.task_id, launch, run_state.parse_pairs(args.pairs))
+        elif args.command == 'verify-report':
+            result = runner.verify_report(args.task_id, args.role, args.sha, args.token)
         elif args.command == 'ship':
             result = runner.ship(args.task_id, args.watch_only, args.timeout)
         else:
