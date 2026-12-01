@@ -36,7 +36,7 @@ def sync(repo, branch):
         if len(parents) != 1:
             raise RuntimeError(f'local commit {commit} is not a single-parent Backlog commit')
         paths = git('diff-tree', '--no-commit-id', '--name-only', '--no-renames', '-r', '-z', commit)
-        if not paths or any(not re.fullmatch(r'backlog/[^/]+/.+', path)
+        if not paths or any(not re.fullmatch(r'backlog/.+', path)
                             for path in paths.rstrip('\0').split('\0')):
             raise RuntimeError(f'local commit {commit} changes files outside backlog/ or is empty')
 

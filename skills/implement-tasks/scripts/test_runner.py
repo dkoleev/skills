@@ -125,8 +125,13 @@ class Fake:
         if words[:2] == ['pr', 'checks']:
             return self.ci
         if words[:2] == ['pr', 'view']:
+            state = self.merge_state
+            if isinstance(state, list) and len(state) > 1:  # scripted polls; the last one is sticky
+                self.merge_state, state = state[1:], state[0]
+            elif isinstance(state, list):
+                state, self.merge_state = state[0], state[0]
             return 0, json.dumps({'state': 'OPEN', 'headRefOid': WORK_SHA, 'mergeCommit': {'oid': MERGE_SHA},
-                                  'mergeStateStatus': self.merge_state}), ''
+                                  'mergeStateStatus': state}), ''
         if words[:2] == ['run', 'list']:
             return 0, json.dumps([{'databaseId': 41, 'conclusion': 'failure', 'headSha': WORK_SHA}]), ''
         if words[:2] == ['run', 'view']:
@@ -472,6 +477,20 @@ class ShipTest(RunnerTest):
         self.assertEqual((run['ci_status'], run['phase']), ('pass', 'ci_running'))
         self.assertIn('conflict', run['notes'])
         self.assertNotIn('Approval Gate', run['notes'])
+
+    def test_a_transient_unknown_merge_state_is_polled_before_the_conflict_check(self):
+        self.fake.merge_state = ['UNKNOWN', 'DIRTY']
+        with self.assertRaisesRegex(runner.RunnerError, 'merge conflict'):
+            self.runner().ship('TASK-7', watch_only=True)
+        self.assertTrue((self.worktree / '.implement-tasks/TASK-7/pr-conflict.md').exists())
+        self.assertIn('conflict', self.run_record()['notes'])
+        self.assertNotIn('Approval Gate', self.run_record()['notes'])
+
+    def test_a_persistently_unknown_merge_state_halts_before_the_approval_gate(self):
+        self.fake.merge_state = 'UNKNOWN'
+        with self.assertRaisesRegex(runner.RunnerError, 'stayed UNKNOWN'):
+            self.runner().ship('TASK-7', watch_only=True)
+        self.assertNotIn('Approval Gate', self.run_record()['notes'])
 
     def test_local_mode_is_refused(self):
         self.session()

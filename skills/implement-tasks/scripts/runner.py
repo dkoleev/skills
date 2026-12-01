@@ -476,10 +476,20 @@ class Runner:
             status = 'pass'
         else:
             return self.ci_failed(task_id, run, target)
-        state = json.loads(self.sh('gh', 'pr', 'view', pr['url'], '--json', 'mergeStateStatus'))['mergeStateStatus']
+        state = self.pr_merge_state(pr['url'])
         if state == 'DIRTY':
             return self.pr_conflict(task_id, run, pr)
         return self.record(task_id, ci_status=status, notes=f'CI {status}; next: Approval Gate')
+
+    def pr_merge_state(self, url, polls=30):
+        """mergeStateStatus, waiting out a transient UNKNOWN while GitHub recomputes after the base advances."""
+        for _ in range(polls):
+            state = json.loads(self.sh('gh', 'pr', 'view', url, '--json', 'mergeStateStatus'))['mergeStateStatus']
+            if state != 'UNKNOWN':
+                return state
+            time.sleep(self.poll_interval)
+        raise RunnerError(f'PR {url} mergeStateStatus stayed UNKNOWN for {polls} polls; '
+                          're-run ship --watch-only once GitHub settles')
 
     def wait_for_pr(self, branch, target, timeout):
         deadline, seen = time.monotonic() + timeout, None
