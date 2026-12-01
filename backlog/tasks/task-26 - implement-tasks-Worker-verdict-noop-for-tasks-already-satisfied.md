@@ -1,9 +1,11 @@
 ---
 id: TASK-26
 title: 'implement-tasks: Worker verdict noop for tasks already satisfied'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - worker-task-26
 created_date: '2026-12-01T10:54:49Z'
+updated_date: '2026-12-01T12:18:41Z'
 labels: []
 dependencies: []
 priority: low
