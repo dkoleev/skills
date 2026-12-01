@@ -1,9 +1,11 @@
 ---
 id: TASK-25
 title: 'implement-tasks: verified send of peer messages from the Runner'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - worker-task-25
 created_date: '2026-12-01T10:54:46Z'
+updated_date: '2026-12-01T12:18:32Z'
 labels: []
 dependencies: []
 priority: low
