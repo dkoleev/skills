@@ -3,11 +3,11 @@ id: TASK-23
 title: >-
   implement-tasks: dispatch and review wait for the harness before delivering
   the prompt
-status: In Progress
+status: Done
 assignee:
   - worker-task-23
 created_date: '2026-12-01T10:54:37Z'
-updated_date: '2026-12-01T11:40:06Z'
+updated_date: '2026-12-01T11:51:05Z'
 labels: []
 dependencies: []
 priority: low
@@ -22,7 +22,13 @@ Source: retro of the 2026-12-01 implement-tasks session in dkoleev/unity-mobile-
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 When the harness needs several seconds to start, dispatch and review deliver the prompt without a manual retry and set the phase
-- [ ] #2 A harness that never reports a status within the timeout leaves the Worker open and prints the deliver.py retry command, as today
-- [ ] #3 After a successful retry the Status Pane no longer shows the undelivered note
+- [x] #1 When the harness needs several seconds to start, dispatch and review deliver the prompt without a manual retry and set the phase
+- [x] #2 A harness that never reports a status within the timeout leaves the Worker open and prints the deliver.py retry command, as today
+- [x] #3 After a successful retry the Status Pane no longer shows the undelivered note
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+dispatch and review poll ~30s for the harness agent status before delivering the prompt and setting the phase; on timeout the Worker stays open with the deliver.py retry command; a successful retry advances the phase and clears the undelivered note in the Status Pane. 59 skill tests pass.
+<!-- SECTION:FINAL_SUMMARY:END -->
