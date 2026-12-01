@@ -32,7 +32,7 @@ You are the Worker for Backlog task `{{task_id}}`. Implement it in your own Git 
 1. Read `AGENTS.md` / `CLAUDE.md` in the worktree and the topic rules they point to (conflict surfaces, shared-resource locks, test and screenshot commands). Read `GLOSSARY.md` and relevant `docs/adr/` files when present.
 2. When `.agents/skills/tdd/SKILL.md` exists, follow it: build behaviour red-before-green, with tests strictly at public module seams.
 3. Run the relevant checks. For user-facing or visual changes, capture screenshots, clips, or rendered output into the artifact directory when tooling is available.
-4. Commit locally in the worktree. Leave the worktree clean.
+4. Commit any implementation changes locally and leave the worktree clean. If the dispatch base already satisfies the task, verify the existing behavior and keep HEAD at the dispatch base.
 5. Never edit Backlog task files; the Runner owns them.
 
 ## Report
@@ -43,8 +43,21 @@ When the whole task is ready for review, write `{{worktree_path}}/.implement-tas
 IMPLEMENT_TASKS_REPORT task={{task_id}} token={{impl_token}} role=worker verdict=ready sha=<HEAD sha> approval=none
 ```
 
-If you cannot proceed, write the reason to the same report file and send `verdict=blocked` with `sha=none`.
+If every acceptance criterion is already satisfied at the dispatch base, write `{{worktree_path}}/.implement-tasks/{{task_id}}/noop-report.md`. For each criterion, include a bullet with its card number, a tracked file path relative to the repository root or a full commit SHA in the base history, and an explanation of how that reference satisfies the criterion. Use these formats with the actual criterion numbers:
 
-Intermediate commits and progress messages are not completion; only the line above is. A Reviewer may message you later with findings: fix agreed ones, commit, and reply to it with the new SHA and test evidence, or dispute a finding with evidence.
+```markdown
+- #1 `file:path/to/file` Explain which existing behavior satisfies the criterion.
+- #2 `commit:0123456789abcdef0123456789abcdef01234567` Explain which part of the existing change satisfies the criterion.
+```
+
+For a card without numbered criteria, use `- Task` in place of `- #1` and cover the task description. Include the checks you ran, their outcomes, and any verification gaps. Send the Runner:
+
+```text
+IMPLEMENT_TASKS_REPORT task={{task_id}} token={{impl_token}} role=worker verdict=noop sha=none approval=none
+```
+
+If you cannot proceed, write the reason to `{{worktree_path}}/.implement-tasks/{{task_id}}/ready-report.md` and send `verdict=blocked` with `sha=none`.
+
+End with the structured completion line for your verdict. A Reviewer may message you later with findings: fix agreed ones, commit, and reply to it with the new SHA and test evidence, or dispute a finding with evidence.
 
 {{guardrails}}

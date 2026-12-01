@@ -67,6 +67,8 @@ class RenderTest(unittest.TestCase):
         self.assertIn('## Mandatory guardrails', text)
         self.assertIn('ONLY inside `C:/wt/task-7`', text)
         self.assertIn('## Runner notes\n\nNone.', text)
+        self.assertIn('role=worker verdict=noop sha=none approval=none', text)
+        self.assertIn('- #1 `file:path/to/file`', text)
 
     def test_reviewer_carries_evidence_protocol_depth_and_notes(self):
         text = render_prompt.render('reviewer', self.values(runner_notes='Verification gap: no device run.'))

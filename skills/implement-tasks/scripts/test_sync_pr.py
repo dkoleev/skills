@@ -87,6 +87,19 @@ class SyncPrTest(unittest.TestCase):
         self.assertEqual(self.git(self.primary, 'rev-parse', 'HEAD').stdout,
                          self.git(self.primary, 'rev-parse', 'origin/main').stdout)
 
+    def test_replays_an_archived_task_card_after_remote_advances(self):
+        archived = CARD.replace('backlog/tasks/', 'backlog/archive/tasks/')
+        (self.primary / archived).parent.mkdir(parents=True)
+        self.git(self.primary, 'mv', CARD, archived)
+        self.git(self.primary, 'commit', '-m', 'TASK-20: Archive already satisfied task')
+        approved = self.merge_pr({'feature.txt': 'Implementation\n'})
+
+        result = self.sync()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.git(self.primary, 'merge-base', '--is-ancestor', approved, 'HEAD')
+        self.assertTrue((self.primary / archived).is_file())
+        self.assertFalse((self.primary / CARD).exists())
+
     def test_rejects_mixed_commit_without_rewriting_local_history(self):
         head = self.commit(self.primary, 'Mixed local commit', {CARD: 'In Progress\n', 'local.txt': 'Code\n'})
         self.merge_pr({'feature.txt': 'Implementation\n'})

@@ -19,6 +19,18 @@ For every task entering integration (automatically via `approval=auto`, or on `a
 
 If the task commit changed since verified completion, re-evaluate the Review Gate (and re-run peer review if required) and obtain fresh user `approve` if required before integrating.
 
+## Close or archive an already satisfied task
+
+For a verified Worker `noop`, open the durable `noop-report.md` linked in the Status Pane and independently confirm how the cited evidence satisfies the current card on the destination branch. In PR delivery mode, check the current `origin/<primary_branch>`. If the evidence is insufficient or behavior changed, explain the gap and resume implementation from an appropriate base. With sufficient evidence, offer `close <task-id>` (mark Done) or `archive <task-id>` (mark Done and move off the board), including cleanup of the task's worktree. Keep the task In Progress and advance independent work while awaiting the user's decision.
+
+After the user chooses one of those actions:
+
+1. Read `backlog instructions task-finalization`. Confirm the recorded worktree still belongs to the task, is clean, and has HEAD at the verified dispatch base. Confirm the task branch points to that base and is already in the destination history. If a check fails, keep the worktree and report the discrepancy. In PR mode, sync the primary checkout with `sync_pr.py` if needed so its HEAD also contains the base before cleanup.
+2. Retain the durable report and archive any referenced worktree artifacts before cleanup. On the primary branch, with a clean index and card, use `backlog task edit <task-id> -s Done` with `--check-ac` for the confirmed criteria and a `--final-summary` describing the existing implementation and its evidence. For `archive`, follow with `backlog task archive <task-id>`. Commit only the tracker change. For an archive, include removal of the original card and addition of the archived card. Record the tracker commit as `done_commit_sha` and advance the session base in local mode. In PR mode the tracker commit stays local unless separately authorized for publication.
+3. Record `phase=noop_closed` with notes describing the tracker outcome and pending cleanup. Use the [backend-specific cleanup commands](#automatic-post-merge-cleanup) for the already integrated base, keeping the worktree if the user asked to retain it. On success, record `cleanup=complete` and include cleanup in the notes. If cleanup fails, keep the closure outcome and record the failed step for retry.
+
+This path uses the existing implementation on the destination branch and only commits tracker changes. The Status Pane retains the evidence link after cleanup.
+
 ## Merge and verify sequentially
 
 ### Path A: `local` delivery mode

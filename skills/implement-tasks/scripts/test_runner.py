@@ -73,6 +73,10 @@ class Fake:
             return WORK_SHA if where == self.test.worktree else DONE_SHA
         if words[:2] == ['rev-parse', 'origin/main']:
             return BASE_SHA
+        if words[:2] == ['rev-list', '-n']:
+            return '' if words[-1] == f'{BASE_SHA}..{BASE_SHA}' else WORK_SHA
+        if words[:2] == ['cat-file', '-t']:
+            return 'blob' if words[-1].endswith(':src/login.py') else ''
         if words[:2] == ['rev-parse', '--abbrev-ref']:
             return 'main'
         if words[:2] == ['rev-parse', '--path-format=absolute']:
@@ -328,13 +332,13 @@ class ReviewTest(RunnerTest):
 
 
 class VerifyReportTest(RunnerTest):
-    def verify(self, role='reviewer', sha=WORK_SHA, token='rev-1'):
-        return self.runner().verify_report('TASK-7', role, sha, token)
+    def verify(self, role='reviewer', sha=WORK_SHA, token='rev-1', verdict=None):
+        return self.runner().verify_report('TASK-7', role, sha, token, verdict)
 
-    def report(self, name):
+    def report(self, name, contents='report'):
         artifacts = self.worktree / '.implement-tasks/TASK-7'
         artifacts.mkdir(parents=True, exist_ok=True)
-        (artifacts / name).write_text('report')
+        (artifacts / name).write_text(contents, encoding='utf-8')
 
     def setUp(self):
         super().setUp()
@@ -351,6 +355,50 @@ class VerifyReportTest(RunnerTest):
         self.report('ready-report.md')
         run = self.verify('worker', token='impl-1')
         self.assertEqual((run['submitted_sha'], run['reviewed_sha']), (WORK_SHA, None))
+
+    def test_worker_ready_at_base_is_rejected_even_with_a_ready_report(self):
+        self.fake.fail[('git', 'rev-parse', 'HEAD')] = (0, BASE_SHA, '')
+        self.report('ready-report.md')
+        with self.assertRaisesRegex(runner.RunnerError, 'no new commit'):
+            self.verify('worker', sha=BASE_SHA, token='impl-1')
+        self.assertIsNone(self.run_record()['submitted_sha'])
+
+    def test_worker_noop_archives_evidence_and_offers_closure_in_status(self):
+        self.session(backend='tui', delivery_mode='pr')
+        self.fake.fail[('git', 'rev-parse', 'HEAD')] = (0, BASE_SHA, '')
+        evidence = '- #1 `file:src/login.py` The login handler validates the submitted credentials.\n'
+        self.report('noop-report.md', evidence)
+        with mock.patch.object(runner.run_state, 'state_dir', return_value=self.base), redirect_stdout(io.StringIO()):
+            self.assertEqual(runner.main(['verify-report', 'TASK-7', '--role', 'worker', '--verdict', 'noop',
+                                          '--sha', 'none', '--token', 'impl-1'], self.fake), 0)
+        run = self.run_record()
+        self.assertEqual((run['phase'], run['submitted_sha'], run['reviewed_sha']), ('noop', None, None))
+        self.assertEqual((self.base / 'TASK-7/noop-report.md').read_text(encoding='utf-8'), evidence)
+        status = (self.base / 'status.md').read_text(encoding='utf-8')
+        for fragment in ('| TASK-7 | noop |', '`close TASK-7`', '`archive TASK-7`',
+                         '[noop-report.md]', '**Active slots:** `0/10`'):
+            self.assertIn(fragment, status)
+        self.assertFalse(self.fake.has('backlog', 'task', 'edit'))
+        self.assertFalse(self.fake.has('worktree', 'remove'))
+
+    def test_worker_noop_requires_a_resolvable_reference_for_every_criterion(self):
+        self.fake.fail[('git', 'rev-parse', 'HEAD')] = (0, BASE_SHA, '')
+        card = {**CARD, 'acceptanceCriteria': [*CARD['acceptanceCriteria'], {'index': 4, 'text': 'Session expires'}]}
+        self.fake.fail[('backlog', 'task', 'view')] = (0, json.dumps({'task': card}), '')
+        evidence = f'- #1 `commit:{BASE_SHA}` The login change is already present.\n'
+        for contents, error in ((evidence, 'missing evidence for #4'),
+                                (evidence + '- #4 `file:missing.py` The session expires.\n', 'not a tracked file')):
+            with self.subTest(error=error):
+                self.report('noop-report.md', contents)
+                self.assertRefused(error, role='worker', sha='none', token='impl-1', verdict='noop')
+                self.assertNotEqual(self.run_record().get('phase'), 'noop')
+
+    def test_worker_noop_rejects_changed_head_or_dirty_worktree(self):
+        args = dict(role='worker', sha='none', token='impl-1', verdict='noop')
+        self.assertRefused('HEAD must match', **args)
+        self.fake.fail[('git', 'rev-parse', 'HEAD')] = (0, BASE_SHA, '')
+        self.fake.fail[('git', 'status')] = (0, ' M file', '')
+        self.assertRefused('uncommitted changes', **args)
 
     def assertRefused(self, pattern, **kwargs):
         with self.assertRaisesRegex(runner.RunnerError, pattern):
@@ -513,10 +561,12 @@ class StatusPaneTest(RunnerTest):
         self.assertEqual(json.loads((self.base / 'session.json').read_text())['status_pane_id'], 'p-new')
         redraw.assert_called()
 
-    def test_tui_sessions_are_refused(self):
+    def test_gui_status_command_is_refused_in_tui(self):
         self.session(backend='tui')
-        with self.assertRaisesRegex(runner.RunnerError, 'Herdr GUI only'):
-            self.runner()
+        with mock.patch.object(runner.run_state, 'state_dir', return_value=self.base), \
+                mock.patch('sys.stderr', new=io.StringIO()) as err:
+            self.assertEqual(runner.main(['status-pane'], self.fake), 1)
+        self.assertIn('Herdr GUI only', err.getvalue())
 
 
 if __name__ == '__main__':
