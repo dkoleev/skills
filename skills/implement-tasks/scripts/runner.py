@@ -176,6 +176,56 @@ class Runner:
                 return self.record(task_id, **update)
             return self.load(task_id)
 
+    def verify_sent(self, terminal, baseline_state, baseline_turn, polls, interval):
+        """True when evidence ties a turn to this send. A working status means the pane took
+        the message (its own running turn, or a new one). Otherwise only a turn increment
+        beyond the one the baseline turn's own finish explains counts: the turn counter goes
+        up when status leaves working, so a working baseline gains one spurious increment
+        when that turn ends, with or without our message."""
+        for _ in range(polls):
+            live, state, turn = delivery.agent_state(self.run, terminal)
+            if not live:
+                raise RunnerError(f'{terminal} is not live')
+            if state == 'working' or turn > baseline_turn + (1 if baseline_state == 'working' else 0):
+                return True
+            time.sleep(interval)
+        return False
+
+    def send(self, task_id, role, text, verify_polls=6, interval=1.0, read_lines=40):
+        """Send a short peer message to the task's Worker or Reviewer and verify submission:
+        poll until the pane is working or a turn increment is tied to this send; when it does
+        not and the message sits unsent in the input box, submit it with one Enter, never
+        re-pasting. A pane that is already working accepts the message without an extra Enter."""
+        run = self.load(task_id)
+        key = 'review_terminal_id' if role == 'reviewer' else 'worker_terminal_id'
+        terminal = run.get(key)
+        if not terminal:
+            raise RunnerError(f'{task_id}: {key} is unset; start the {role} first')
+        try:
+            _, state, turn = delivery.agent_state(self.run, terminal)
+            receipt = delivery.call(self.run, ['send', '--json', terminal, text], f'hc send {terminal}')
+            if isinstance(receipt, dict):
+                # The receipt snapshots the moment the text went in, after any unrelated turn
+                # the paste waited behind, so its status/turn is the baseline when hc provides it.
+                if isinstance(receipt.get('status'), str):
+                    state = receipt['status']
+                if isinstance(receipt.get('turn'), int):
+                    turn = receipt['turn']
+            result = {'outcome': 'submitted', 'terminal': terminal, 'detail': text, 'was': state}
+            if self.verify_sent(terminal, state, turn, verify_polls, interval):
+                return result
+            screen = delivery.read_screen(self.run, terminal, read_lines)
+            if not delivery.unsent_input(screen, text):
+                raise RunnerError(f'message to {terminal} ({role}) unverified: the pane is not working and no '
+                                  'unsent input is visible; inspect it with hc read')
+            delivery.press_enter(self.run, terminal)
+            if self.verify_sent(terminal, state, turn, verify_polls, interval):
+                return {**result, 'enter': True}
+        except delivery.DeliveryFailure as failure:
+            raise RunnerError(f'message to {terminal} ({role}) not delivered: {failure}') from None
+        raise RunnerError(f'message to {terminal} ({role}) is still unsent after one Enter press; '
+                          'submit it in the pane and re-check with hc read')
+
     def capture_usage(self, task_id):
         """Save the last token/cost line on each role's pane before it is closed; 'unavailable' when none shows."""
         run, found = self.load(task_id), {}
@@ -643,6 +693,11 @@ def main(argv=None, run=command):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
     commands.add_parser('status-pane', help='open or reuse the Status Pane beside the Runner and redraw it')
+    send = commands.add_parser('send', help='send a short peer message to the task Worker or Reviewer, verify '
+                                            'it was submitted, and press Enter once on unsent input')
+    send.add_argument('task_id')
+    send.add_argument('role', choices=('worker', 'reviewer'))
+    send.add_argument('text')
     for name, role in (('dispatch', 'worker'), ('review', 'reviewer')):
         sub = commands.add_parser(name, help=f'launch the {role} for a task and deliver its prompt')
         sub.add_argument('task_id')
@@ -676,6 +731,8 @@ def main(argv=None, run=command):
             raise RunnerError('runner.py drives Herdr GUI only; under Herdr TUI follow references/herdr-dispatch.md')
         if args.command == 'status-pane':
             result = runner.status_pane()
+        elif args.command == 'send':
+            result = runner.send(args.task_id, args.role, args.text)
         elif args.command in ('dispatch', 'review'):
             assignment = run_state.parse_pairs(args.pairs)
             for pair in args.pairs:  # model and effort are text; parse_pairs would turn `123` into an integer

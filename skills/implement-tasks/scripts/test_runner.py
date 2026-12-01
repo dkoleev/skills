@@ -35,6 +35,9 @@ class Fake:
         self.ci = (0, 'All checks passed', '')
         self.pr_head = WORK_SHA
         self.startup_polls = {}
+        self.agent_script, self.screen = {}, {}
+        self.enters, self.enter_fixes = 0, True
+        self.send_receipt = {}
 
     def __call__(self, argv, cwd=None):
         argv = [str(a) for a in argv]
@@ -51,14 +54,29 @@ class Fake:
         if tool == 'hc':
             if words[1] == 'send':
                 self.sends += 1
+                return 0, json.dumps(self.send_receipt), ''
+            if words[1] == 'keys':
+                self.enters += 1
+                if self.enter_fixes:
+                    self.agent_script[words[2]] = [('working', self.sends)]
             if words[1] == 'get':
                 terminal = words[-1]
                 if self.startup_polls.get(terminal, 0) > 0:
                     self.startup_polls[terminal] -= 1
                     return 0, '{"state": "live", "status": null}', ''
+                if terminal in self.agent_script:
+                    script = self.agent_script[terminal]
+                    if len(script) > 1:  # consume scripted polls; the last one is sticky
+                        self.agent_script[terminal] = script[1:]
+                    state, turn = script[0]
+                    return 0, json.dumps({'state': 'live', 'status': {'state': state}, 'turn': turn}), ''
                 return 0, json.dumps({'state': 'live', 'status': {'state': 'idle'}, 'turn': self.sends}), ''
-            if words[1] == 'read' and words[-1] == 't-worker':
-                return 0, json.dumps({'text': 'working\nTokens: 7.45M in / 12k out'}), ''
+            if words[1] == 'read':
+                terminal = words[-1]
+                if terminal in self.screen:
+                    return 0, json.dumps({'text': self.screen[terminal]}), ''
+                if terminal == 't-worker':
+                    return 0, json.dumps({'text': 'working\nTokens: 7.45M in / 12k out'}), ''
             return 0, '{}', ''
         if tool == 'herdr-app':
             return 0, self.herdr(argv[1:]), ''
@@ -548,6 +566,103 @@ class FinishTest(RunnerTest):
         self.assertTrue(any('12' in c for c in self.fake.calls if c[0] in ('taskkill', 'kill')))
         self.assertFalse(any('11' in c for c in self.fake.calls if c[0] in ('taskkill', 'kill')))
         self.assertEqual(self.run_record()['phase'], 'done')
+
+
+class SendTest(RunnerTest):
+    def setUp(self):
+        super().setUp()
+        self.set_run()
+
+    def send(self, role='worker', text='fix the login', **kwargs):
+        return self.runner().send('TASK-7', role, text, interval=0, verify_polls=1, read_lines=40, **kwargs)
+
+    def test_a_working_pane_receives_the_message_without_a_duplicate_enter(self):
+        self.fake.agent_script['t-worker'] = [('working', 3)]
+        result = self.send()
+        self.assertEqual((result['outcome'], result['terminal'], result['detail']),
+                         ('submitted', 't-worker', 'fix the login'))
+        self.assertEqual(self.fake.sends, 1)
+        self.assertEqual(self.fake.enters, 0)
+        self.assertFalse(self.fake.has('hc', 'read'))
+        self.assertFalse(self.fake.has('hc', 'keys'))
+
+    def test_unsent_input_is_submitted_with_one_enter(self):
+        self.fake.agent_script['t-worker'] = [('idle', 0)]
+        self.fake.screen['t-worker'] = 'fix the login'
+        result = self.send()
+        self.assertEqual(result['outcome'], 'submitted')
+        self.assertEqual(self.fake.sends, 1)  # never re-pasted
+        self.assertEqual(self.fake.enters, 1)
+        self.assertTrue(self.fake.has('hc', 'keys', 't-worker', 'enter'))
+
+    def test_a_message_still_unsent_after_one_enter_is_reported(self):
+        self.fake.agent_script['t-worker'] = [('idle', 0)]
+        self.fake.screen['t-worker'] = 'fix the login'
+        self.fake.enter_fixes = False
+        with self.assertRaisesRegex(runner.RunnerError, 'still unsent after one Enter'):
+            self.send()
+        self.assertEqual((self.fake.sends, self.fake.enters), (1, 1))
+
+    def test_no_unsent_input_and_not_working_is_reported_as_unverified(self):
+        self.fake.agent_script['t-worker'] = [('idle', 0)]
+        self.fake.screen['t-worker'] = 'nothing relevant'
+        with self.assertRaisesRegex(runner.RunnerError, 'unverified'):
+            self.send()
+        self.assertEqual(self.fake.enters, 0)
+
+    def test_the_role_picks_the_terminal_and_a_missing_one_is_refused(self):
+        self.fake.agent_script['t-review'] = [('working', 1)]
+        self.assertEqual(self.send(role='reviewer')['terminal'], 't-review')
+        self.set_run(review_terminal_id=None)
+        with self.assertRaisesRegex(runner.RunnerError, 'review_terminal_id is unset'):
+            self.send(role='reviewer')
+
+    def test_the_send_receipt_is_the_turn_baseline_not_the_pre_send_snapshot(self):
+        # hc send can wait behind a person's draft: the pane starts done at N, that unrelated
+        # turn finishes before our text goes in, and the receipt reports done at N+1 — while
+        # our message is still unsent. The pre-send snapshot would count N+1 as success.
+        self.fake.agent_script['t-worker'] = [('done', 5), ('done', 6)]
+        self.fake.send_receipt = {'started': False, 'status': 'done', 'turn': 6}
+        self.fake.screen['t-worker'] = 'fix the login'
+        result = self.send()
+        self.assertEqual(result['outcome'], 'submitted')
+        self.assertEqual(self.fake.sends, 1)
+        self.assertEqual(self.fake.enters, 1)
+
+    def test_the_cli_returns_zero_only_on_a_submitted_message(self):
+        self.fake.agent_script['t-worker'] = [('working', 0)]
+        with mock.patch.object(runner.run_state, 'state_dir', return_value=self.base), \
+                redirect_stdout(io.StringIO()):
+            self.assertEqual(runner.main(['send', 'TASK-7', 'worker', 'go'], self.fake), 0)
+        self.fake.agent_script['t-worker'] = [('idle', 0)]
+        with mock.patch.object(runner.run_state, 'state_dir', return_value=self.base), \
+                redirect_stdout(io.StringIO()):
+            self.assertEqual(runner.main(['send', 'TASK-7', 'worker', 'go'], self.fake), 1)
+
+    def test_a_busy_panes_own_turn_increment_is_not_submission_evidence(self):
+        # The turn counter goes up when status leaves working: the pane's own turn can
+        # finish while hc send drops the Enter, leaving the message unsent at turn N+1.
+        self.fake.agent_script['t-worker'] = [('working', 3), ('done', 4)]
+        self.fake.screen['t-worker'] = 'fix the login'
+        result = self.send()
+        self.assertEqual(result['outcome'], 'submitted')
+        self.assertEqual(self.fake.sends, 1)
+        self.assertEqual(self.fake.enters, 1)  # the unsent message was submitted with Enter
+
+    def test_a_busy_pane_whose_next_turn_ran_confirms_without_enter(self):
+        # Turn N+2 means a turn beyond the pane's own finishing one consumed the message.
+        self.fake.agent_script['t-worker'] = [('working', 3), ('done', 5)]
+        result = self.send()
+        self.assertEqual(result['outcome'], 'submitted')
+        self.assertEqual(self.fake.enters, 0)
+        self.assertFalse(self.fake.has('hc', 'read'))
+
+    def test_a_busy_pane_finishing_without_unsent_input_is_reported(self):
+        self.fake.agent_script['t-worker'] = [('working', 3), ('done', 4)]
+        self.fake.screen['t-worker'] = 'nothing relevant'
+        with self.assertRaisesRegex(runner.RunnerError, 'unverified'):
+            self.send()
+        self.assertEqual(self.fake.enters, 0)
 
 
 class StatusPaneTest(RunnerTest):
