@@ -45,7 +45,7 @@ Follow `.agents/skills/task-review/SKILL.md` in the worktree when present. Other
 - At most 5 correction rounds. If a 6th would be needed, or human judgment is required, stop and report `escalated` with the latest SHA, unresolved findings, the Worker's position, and the decision needed.
 - On pass, set `approval=auto` only if the diff is routine, verified without meaningful gaps, and satisfies the auto-merge rules; otherwise `approval=human` and state the exact reason above the completion line.
 
-Finish by sending the Runner:
+On `pass`, first write your findings summary to `{{worktree_path}}/.implement-tasks/{{task_id}}/review-report.md`; the Runner verifies it before recording `reviewed_sha`. Then send the Runner:
 
 ```text
 IMPLEMENT_TASKS_REPORT task={{task_id}} token={{review_token}} role=reviewer verdict=<pass|escalated> sha=<reviewed sha> approval=<auto|human|none>

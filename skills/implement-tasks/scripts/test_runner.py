@@ -216,6 +216,45 @@ class ReviewTest(RunnerTest):
         self.assertFalse(self.fake.has('herdr-app', 'do', 'pane.split'))
 
 
+class VerifyReportTest(RunnerTest):
+    def verify(self, role='reviewer', sha=WORK_SHA, token='rev-1'):
+        return self.runner().verify_report('TASK-7', role, sha, token)
+
+    def report(self, name):
+        artifacts = self.worktree / '.implement-tasks/TASK-7'
+        artifacts.mkdir(parents=True, exist_ok=True)
+        (artifacts / name).write_text('report')
+
+    def setUp(self):
+        super().setUp()
+        self.set_run(submitted_sha=None, reviewed_sha=None, review_token='rev-1')
+
+    def test_a_reviewer_pass_records_reviewed_sha_and_prints_the_diff_stat(self):
+        self.report('review-report.md')
+        self.fake.git = lambda words, where, base=self.fake.git: ' 1 file changed' if words[:2] == ['diff', '--stat']             else base(words, where)
+        run = self.verify()
+        self.assertEqual((run['reviewed_sha'], run['submitted_sha']), (WORK_SHA, None))
+        self.assertTrue(self.fake.has('diff', '--stat', f'{BASE_SHA}...{WORK_SHA}'))
+
+    def test_a_worker_ready_records_submitted_sha(self):
+        self.report('ready-report.md')
+        run = self.verify('worker', token='impl-1')
+        self.assertEqual((run['submitted_sha'], run['reviewed_sha']), (WORK_SHA, None))
+
+    def assertRefused(self, pattern, **kwargs):
+        with self.assertRaisesRegex(runner.RunnerError, pattern):
+            self.verify(**kwargs)
+        self.assertIsNone(self.run_record()['reviewed_sha'])
+
+    def test_refusals_record_nothing(self):
+        self.assertRefused('review-report.md is missing')
+        self.report('review-report.md')
+        self.assertRefused('token wrong', token='wrong')
+        self.assertRefused('differs from the reported sha', sha='x' * 40)
+        self.fake.fail[('git', 'status')] = (0, ' M file', '')
+        self.assertRefused('uncommitted changes')
+
+
 class ShipTest(RunnerTest):
     def setUp(self):
         super().setUp()
