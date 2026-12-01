@@ -59,6 +59,10 @@ Smell baseline (Fowler, _Refactoring_ ch. 3), at `standard` and `deep`, always a
 - **Scale:** check-then-write races, state or lists that only grow, a query or load per item, O(n²) on realistic input, allocations in per-frame or per-request hot paths. Judge against the load the repo documents and state the load you assumed.
 - **Speed:** a slowdown that breaks the expected load is `blocking`; a small win is a `note`.
 
+### Visual evidence
+
+When the diff or the task artifacts include screenshots, clips, or contact sheets, open every image and add an itemized `## Visual` entry per image. A bare "inspected" or "looks clear" is not a finding. For each image, list what you see: clipping, overlap, off-screen or crowded elements, unreadable text or low contrast, and whether it matches the layout the spec asks for. Write "none seen" for a category only after looking for it. An image you could not open, or a user-facing change submitted with no image, is a verification gap reported as a `note`, never a pass. A visible defect that breaks an acceptance criterion is `blocking` under Spec.
+
 ## 4. Findings
 
 Each finding carries its case. For Correctness it is a scenario ("this input or situation produces this wrong result"), for Spec the quoted criterion, and for Standards the quoted rule. A finding stays in the report only with its case. Re-read the lines first to confirm the caller exists, the value can really be empty, or the code really is unused.
