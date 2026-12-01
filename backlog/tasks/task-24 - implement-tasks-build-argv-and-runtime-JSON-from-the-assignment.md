@@ -1,9 +1,11 @@
 ---
 id: TASK-24
 title: 'implement-tasks: build argv and runtime JSON from the assignment'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - worker-task-24
 created_date: '2026-12-01T10:54:41Z'
+updated_date: '2026-12-01T11:41:02Z'
 labels: []
 dependencies: []
 priority: low
