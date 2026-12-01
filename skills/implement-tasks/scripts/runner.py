@@ -32,7 +32,14 @@ class RunnerError(Exception):
     pass
 
 
-SAFE = re.compile(r'[\w./:@+-]+')
+def ps_quote(value):
+    """One PowerShell 5.1 single-quoted literal that reaches a native program as exactly `value`."""
+    value = re.sub(r'(\\*)"', lambda m: m[1] * 2 + '\\"', value)  # 5.1 does not escape embedded quotes itself
+    if re.search(r'\s', value):
+        value = re.sub(r'(\\+)$', lambda m: m[1] * 2, value)  # 5.1 wraps it in quotes; a final backslash would eat the closer
+    return "'" + re.sub('([\'\u2018\u2019\u201a\u201b])', r'\1\1', value) + "'"
+
+
 # harness -> (leading flags, model flag, effort flag or codex -c template); see references/harnesses.md
 LAUNCH = {
     'codex': (['--dangerously-bypass-approvals-and-sandbox', '--no-daemon'], '-m', ['-c', 'model_reasoning_effort="{}"']),
@@ -46,17 +53,14 @@ def build_argv(harness, model, effort, windows=os.name == 'nt'):
     if harness not in LAUNCH:
         raise RunnerError(f'no launch recipe for harness {harness!r}; pass --argv')
     flags, model_flag, effort_flag = LAUNCH[harness]
-    argv = [harness]
-    if model is not None:
-        argv += [model_flag, str(model)]
+    dynamic = [] if model is None else [(model_flag, str(model))]
     if effort not in (None, 'default'):
-        argv += [effort_flag[0], effort_flag[1].format(effort)]
-    argv += flags
+        dynamic.append((effort_flag[0], effort_flag[1].format(effort)))
     if not windows:
-        return argv
-    # PowerShell single quotes keep codex's embedded double quotes intact.
-    return ['powershell', '-NoLogo', '-Command',
-            ' '.join(part if SAFE.fullmatch(part) else "'" + part.replace("'", "''") + "'" for part in argv)]
+        return [harness, *(part for pair in dynamic for part in pair), *flags]
+    # Dynamic values are always quoted so PowerShell treats them as data, never syntax.
+    quoted = [part for flag, value in dynamic for part in (flag, ps_quote(value))]
+    return ['powershell', '-NoLogo', '-Command', ' '.join([harness, *quoted, *flags])]
 
 
 def command(argv, cwd=None):
@@ -616,7 +620,7 @@ def main(argv=None, run=command):
             assignment = run_state.parse_pairs(args.pairs)
             for pair in args.pairs:  # model and effort are text; parse_pairs would turn `123` into an integer
                 key, _, raw = pair.partition('=')
-                if key.endswith(('_model', '_effort')) and assignment[key] is not None:
+                if key.endswith(('_model', '_effort')) and not isinstance(assignment[key], (str, type(None))):
                     assignment[key] = raw
             if args.argv is None:
                 role = 'worker' if args.command == 'dispatch' else 'reviewer'

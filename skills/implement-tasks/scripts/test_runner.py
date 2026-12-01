@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -214,13 +215,27 @@ class LaunchTest(RunnerTest):
         self.assertEqual(runner.build_argv('pi', 'zai/glm-5.3', 'default', windows=False),
                          ['pi', '--model', 'zai/glm-5.3', '--approve'])
         self.assertEqual(runner.build_argv('codex', None, None, windows=False)[0], 'codex')
-        self.assertEqual(runner.build_argv('codex', 'gpt-5', 'high'.upper(), windows=True)[-1],
-                         "codex -m gpt-5 -c 'model_reasoning_effort=\"HIGH\"' "
+        self.assertEqual(runner.build_argv('codex', 'gpt-5', 'high', windows=True)[-1],
+                         "codex -m 'gpt-5' -c 'model_reasoning_effort=\\\"high\\\"' "
                          "--dangerously-bypass-approvals-and-sandbox --no-daemon")
         self.assertEqual(runner.build_argv('pi', "Claude O'Sonnet", None, windows=True)[-1],
                          "pi --model 'Claude O''Sonnet' --approve")
+        self.assertEqual(runner.build_argv('pi', None, 'low', windows=True)[-1], "pi --thinking 'low' --approve")
         with self.assertRaises(runner.RunnerError):
             runner.build_argv('crush', None, None)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows PowerShell native argument passing')
+    def test_powershell_passes_values_to_a_native_program_unchanged(self):
+        code = 'import sys,json;print(json.dumps(sys.argv[1:], ensure_ascii=True))'
+        for value in ('Claude Sonnet', '@alias', 'it’s', "it's", 'a"b', 'a "b c" d', 'x\\', 'x y\\', '$x `y', '%PATH%'):
+            done = subprocess.run(['powershell', '-NoLogo', '-Command',
+                                   f'& "{sys.executable}" -c "{code}" ' + runner.ps_quote(value)],
+                                  capture_output=True, text=True)
+            self.assertEqual(json.loads(done.stdout), [value], done.stderr)
+
+    def test_a_json_quoted_model_keeps_its_parsed_text(self):
+        self.dispatch_cli('worker_harness=pi', 'worker_model="123"')
+        self.assertEqual(self.run_record()['worker_model'], '123')
 
     def test_numeric_model_text_is_recorded_as_text(self):
         self.dispatch_cli('worker_harness=pi', 'worker_model=123', 'worker_effort=high')
