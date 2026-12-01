@@ -1,9 +1,11 @@
 ---
 id: TASK-29
 title: 'implement-tasks: shrink SKILL.md and load the launch matrix on demand'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - worker-task-29
 created_date: '2026-12-01T10:55:01Z'
+updated_date: '2026-12-01T12:49:37Z'
 labels: []
 dependencies: []
 priority: low
