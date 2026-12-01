@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sync the primary checkout after a PR merge, replaying only local Backlog task card commits."""
+"""Sync the primary checkout after a PR merge, replaying only local Backlog commits."""
 
 import argparse
 import re
@@ -34,11 +34,11 @@ def sync(repo, branch):
     for entry in git('rev-list', '--parents', f'{upstream}..{head}').splitlines():
         commit, *parents = entry.split()
         if len(parents) != 1:
-            raise RuntimeError(f'local commit {commit} is not a single-parent Backlog task card commit')
+            raise RuntimeError(f'local commit {commit} is not a single-parent Backlog commit')
         paths = git('diff-tree', '--no-commit-id', '--name-only', '--no-renames', '-r', '-z', commit)
-        if not paths or any(not re.fullmatch(r'backlog/(?:archive/)?tasks/[^/]+\.md', path)
+        if not paths or any(not re.fullmatch(r'backlog/[^/]+/.+', path)
                             for path in paths.rstrip('\0').split('\0')):
-            raise RuntimeError(f'local commit {commit} changes files outside Backlog task cards or is empty')
+            raise RuntimeError(f'local commit {commit} changes files outside backlog/ or is empty')
 
     # Replay exactly the inspected range, even if rebase preferences are set in Git config.
     try:

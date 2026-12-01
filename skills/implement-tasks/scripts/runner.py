@@ -476,6 +476,9 @@ class Runner:
             status = 'pass'
         else:
             return self.ci_failed(task_id, run, target)
+        state = json.loads(self.sh('gh', 'pr', 'view', pr['url'], '--json', 'mergeStateStatus'))['mergeStateStatus']
+        if state == 'DIRTY':
+            return self.pr_conflict(task_id, run, pr)
         return self.record(task_id, ci_status=status, notes=f'CI {status}; next: Approval Gate')
 
     def wait_for_pr(self, branch, target, timeout):
@@ -510,6 +513,17 @@ class Runner:
         self.deliver_prompt(task_id, 'ci_failure', run['worker_terminal_id'], 'ci-failure.md')
         raise RunnerError(f'CI failed for {task_id} (failure {failures}); logs at {log} were sent to the Worker. '
                           'After the fix (and delta review), record the new SHA and re-run ship --watch-only')
+
+    def pr_conflict(self, task_id, run, pr):
+        conflicts = (run.get('pr_conflicts') or 0) + 1
+        self.record(task_id, ci_status='pass', pr_conflicts=conflicts,
+                    notes=f'PR has a merge conflict with {self.session["primary_branch"]} '
+                          f'({conflicts}x); fix sent')
+        self.deliver_prompt(task_id, 'pr_conflict', run['worker_terminal_id'], 'pr-conflict.md')
+        raise RunnerError(f'PR {pr["url"]} for {task_id} has a merge conflict with '
+                          f'{self.session["primary_branch"]}; the fix request was sent to the Worker. '
+                          'After the update (and delta review when non-trivial), record the new SHA and '
+                          're-run ship --watch-only')
 
     # -- finish -----------------------------------------------------------------------------------
 
@@ -615,7 +629,8 @@ class Runner:
             try:
                 self.herdr('space.close', {'id': run['space_id'], 'confirmed': True})
             except RunnerError as error:
-                problems.append(str(error))
+                if 'no space' not in str(error).casefold():
+                    problems.append(str(error))  # already gone (no space) counts as closed
         try:
             self.git('worktree', 'remove', str(worktree))
         except RunnerError as error:
