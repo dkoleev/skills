@@ -34,6 +34,7 @@ class Fake:
         self.test, self.calls, self.fail, self.sends = test, [], {}, 0
         self.ci = (0, 'All checks passed', '')
         self.pr_head = WORK_SHA
+        self.merge_state = 'CLEAN'
         self.startup_polls = {}
         self.agent_script, self.screen = {}, {}
         self.enters, self.enter_fixes = 0, True
@@ -124,7 +125,13 @@ class Fake:
         if words[:2] == ['pr', 'checks']:
             return self.ci
         if words[:2] == ['pr', 'view']:
-            return 0, json.dumps({'state': 'OPEN', 'headRefOid': WORK_SHA, 'mergeCommit': {'oid': MERGE_SHA}}), ''
+            state = self.merge_state
+            if isinstance(state, list) and len(state) > 1:  # scripted polls; the last one is sticky
+                self.merge_state, state = state[1:], state[0]
+            elif isinstance(state, list):
+                state, self.merge_state = state[0], state[0]
+            return 0, json.dumps({'state': 'OPEN', 'headRefOid': WORK_SHA, 'mergeCommit': {'oid': MERGE_SHA},
+                                  'mergeStateStatus': state}), ''
         if words[:2] == ['run', 'list']:
             return 0, json.dumps([{'databaseId': 41, 'conclusion': 'failure', 'headSha': WORK_SHA}]), ''
         if words[:2] == ['run', 'view']:
@@ -350,6 +357,14 @@ class ReviewTest(RunnerTest):
 
 
 class VerifyReportTest(RunnerTest):
+    REVIEW_SECTIONS = {
+        'Spec': 'No findings.',
+        'Standards': 'No findings.',
+        'Correctness': 'No findings.',
+        'Checks': '- File `src/login.py`',
+        'Approval reason': 'The diff touches a path that requires human approval.',
+    }
+
     def verify(self, role='reviewer', sha=WORK_SHA, token='rev-1', verdict=None):
         return self.runner().verify_report('TASK-7', role, sha, token, verdict)
 
@@ -358,16 +373,49 @@ class VerifyReportTest(RunnerTest):
         artifacts.mkdir(parents=True, exist_ok=True)
         (artifacts / name).write_text(contents, encoding='utf-8')
 
+    def review_report(self, **sections):
+        report = ''.join(f'## {heading}\n\n{body}\n\n' for heading, body in (self.REVIEW_SECTIONS | sections).items()
+                         if body is not None)
+        self.report('review-report.md', report)
+
     def setUp(self):
         super().setUp()
         self.set_run(submitted_sha=None, reviewed_sha=None, review_token='rev-1')
 
     def test_a_reviewer_pass_records_reviewed_sha_and_prints_the_diff_stat(self):
-        self.report('review-report.md')
+        self.review_report()
         self.fake.git = lambda words, where, base=self.fake.git: ' 1 file changed' if words[:2] == ['diff', '--stat']             else base(words, where)
         run = self.verify()
         self.assertEqual((run['reviewed_sha'], run['submitted_sha']), (WORK_SHA, None))
         self.assertTrue(self.fake.has('diff', '--stat', f'{BASE_SHA}...{WORK_SHA}'))
+
+    def test_reviewer_pass_requires_findings_or_an_explicit_clear_result_on_each_axis(self):
+        for axis in ('Spec', 'Standards', 'Correctness'):
+            for body in (None, ' '):
+                with self.subTest(axis=axis, body=body):
+                    self.review_report(**{axis: body})
+                    self.assertRefused(f'## {axis}')
+
+    def test_reviewer_pass_requires_an_approval_reason(self):
+        for reason in (None, '  '):
+            with self.subTest(reason=reason):
+                self.review_report(**{'Approval reason': reason})
+                self.assertRefused('## Approval reason')
+
+    def test_reviewer_pass_requires_a_checked_file_or_command(self):
+        for checks in (None, '', '- Tests passed.', '- Command `  `'):
+            with self.subTest(checks=checks):
+                self.review_report(Checks=checks)
+                self.assertRefused('## Checks')
+
+    def test_reviewer_pass_accepts_a_command_without_a_file_on_tui(self):
+        self.session(backend='tui')
+        self.review_report(Checks='- Command `python -m unittest` passed.',
+                           **{'Approval reason': 'The change satisfies the routine change rule.'})
+        with mock.patch.object(runner.run_state, 'state_dir', return_value=self.base), redirect_stdout(io.StringIO()):
+            self.assertEqual(runner.main(['verify-report', 'TASK-7', '--role', 'reviewer', '--verdict', 'pass',
+                                          '--sha', WORK_SHA, '--token', 'rev-1'], self.fake), 0)
+        self.assertEqual(self.run_record()['reviewed_sha'], WORK_SHA)
 
     def test_a_worker_ready_records_submitted_sha(self):
         self.report('ready-report.md')
@@ -425,7 +473,7 @@ class VerifyReportTest(RunnerTest):
 
     def test_refusals_record_nothing(self):
         self.assertRefused('review-report.md is missing')
-        self.report('review-report.md')
+        self.review_report()
         self.assertRefused('token wrong', token='wrong')
         self.assertRefused('differs from the reported sha', sha='x' * 40)
         self.fake.fail[('git', 'status')] = (0, ' M file', '')
@@ -460,6 +508,30 @@ class ShipTest(RunnerTest):
         self.assertIn('test_login FAILED', (self.worktree / '.implement-tasks/TASK-7/ci-failure.log').read_text())
         self.assertTrue((self.worktree / '.implement-tasks/TASK-7/ci-failure.md').exists())
         self.assertEqual((self.run_record()['ci_status'], self.run_record()['ci_failures']), ('fail', 1))
+
+    def test_a_pr_conflict_after_green_ci_is_routed_to_the_worker_before_approval(self):
+        self.fake.merge_state = 'DIRTY'
+        with self.assertRaisesRegex(runner.RunnerError, 'merge conflict'):
+            self.runner().ship('TASK-7', watch_only=True)
+        self.assertTrue((self.worktree / '.implement-tasks/TASK-7/pr-conflict.md').exists())
+        run = self.run_record()
+        self.assertEqual((run['ci_status'], run['phase']), ('pass', 'ci_running'))
+        self.assertIn('conflict', run['notes'])
+        self.assertNotIn('Approval Gate', run['notes'])
+
+    def test_a_transient_unknown_merge_state_is_polled_before_the_conflict_check(self):
+        self.fake.merge_state = ['UNKNOWN', 'DIRTY']
+        with self.assertRaisesRegex(runner.RunnerError, 'merge conflict'):
+            self.runner().ship('TASK-7', watch_only=True)
+        self.assertTrue((self.worktree / '.implement-tasks/TASK-7/pr-conflict.md').exists())
+        self.assertIn('conflict', self.run_record()['notes'])
+        self.assertNotIn('Approval Gate', self.run_record()['notes'])
+
+    def test_a_persistently_unknown_merge_state_halts_before_the_approval_gate(self):
+        self.fake.merge_state = 'UNKNOWN'
+        with self.assertRaisesRegex(runner.RunnerError, 'stayed UNKNOWN'):
+            self.runner().ship('TASK-7', watch_only=True)
+        self.assertNotIn('Approval Gate', self.run_record()['notes'])
 
     def test_local_mode_is_refused(self):
         self.session()
@@ -551,6 +623,17 @@ class FinishTest(RunnerTest):
         (self.base / 'TASK-7/summary.md').write_text('# TASK-7')
         self.set_run(reviewed_sha='e' * 40)
         with self.assertRaisesRegex(runner.RunnerError, 'HEAD moved'):
+            self.runner().finish('TASK-7')
+
+    def test_a_gone_space_is_already_closed_and_not_a_cleanup_problem(self):
+        self.fake.fail[('herdr-app', 'do', 'space.close')] = (1, '{"error": "no space \"s-7\""}', '')
+        run = self.runner().finish('TASK-7')
+        self.assertTrue(self.fake.has('herdr-app', 'do', 'space.close'))
+        self.assertEqual((run['phase'], run['notes'], run.get('cleanup')), ('done', '', 'complete'))
+
+    def test_an_unexpected_space_close_error_still_marks_cleanup_incomplete(self):
+        self.fake.fail[('herdr-app', 'do', 'space.close')] = (1, '', 'space.close: boom')
+        with self.assertRaisesRegex(runner.RunnerError, r'(?s)cleanup incomplete.*space.close'):
             self.runner().finish('TASK-7')
 
     def test_a_held_leftover_directory_reports_every_holder(self):

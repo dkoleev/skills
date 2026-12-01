@@ -100,12 +100,25 @@ class SyncPrTest(unittest.TestCase):
         self.assertTrue((self.primary / archived).is_file())
         self.assertFalse((self.primary / CARD).exists())
 
+    def test_replays_local_commits_confined_to_backlog(self):
+        self.commit(self.primary, 'TASK-20: In Progress', {CARD: 'In Progress\n'})
+        root_file, doc = 'backlog/config.yml', 'backlog/docs/design.md'
+        self.commit(self.primary, 'Record Backlog state', {root_file: 'status: draft\n', doc: 'Decision: use JSON.\n'})
+        approved = self.merge_pr({'feature.txt': 'Implementation\n'})
+
+        result = self.sync()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.git(self.primary, 'merge-base', '--is-ancestor', approved, 'HEAD')
+        self.assertEqual((self.primary / root_file).read_text(encoding='utf-8'), 'status: draft\n')
+        self.assertEqual((self.primary / doc).read_text(encoding='utf-8'), 'Decision: use JSON.\n')
+        self.assertEqual((self.primary / CARD).read_text(encoding='utf-8'), 'In Progress\n')
+
     def test_rejects_mixed_commit_without_rewriting_local_history(self):
         head = self.commit(self.primary, 'Mixed local commit', {CARD: 'In Progress\n', 'local.txt': 'Code\n'})
         self.merge_pr({'feature.txt': 'Implementation\n'})
         result = self.sync()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('outside Backlog task cards', result.stderr)
+        self.assertIn('outside backlog/', result.stderr)
         self.assertEqual(self.git(self.primary, 'rev-parse', 'HEAD').stdout.strip(), head)
 
     def test_aborts_conflicting_card_rebase(self):

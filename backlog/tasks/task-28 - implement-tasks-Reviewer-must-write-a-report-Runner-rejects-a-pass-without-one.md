@@ -3,9 +3,11 @@ id: TASK-28
 title: >-
   implement-tasks: Reviewer must write a report; Runner rejects a pass without
   one
-status: To Do
-assignee: []
+status: Done
+assignee:
+  - worker-task-28
 created_date: '2026-12-01T10:54:58Z'
+updated_date: '2026-12-01T13:04:12Z'
 labels: []
 dependencies: []
 priority: low
@@ -20,7 +22,13 @@ Source: retro of the 2026-12-01 implement-tasks session in dkoleev/unity-mobile-
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The Reviewer template ends with a completion criterion that names review-report.md with the three axis sections and the approval reason
-- [ ] #2 verify-report or the Runner rejects a pass with no review-report.md, or with approval=human and no reason
-- [ ] #3 A pass that lists no checked files or commands is rejected
+- [x] #1 The Reviewer template ends with a completion criterion that names review-report.md with the three axis sections and the approval reason
+- [x] #2 verify-report or the Runner rejects a pass with no review-report.md, or with approval=human and no reason
+- [x] #3 A pass that lists no checked files or commands is rejected
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Reviewer template requires review-report.md (Spec, Standards, Correctness, Checks, approval reason); verify-report rejects incomplete passes. 83 script tests pass.
+<!-- SECTION:FINAL_SUMMARY:END -->

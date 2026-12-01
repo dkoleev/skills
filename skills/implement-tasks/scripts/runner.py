@@ -419,12 +419,28 @@ class Runner:
             raise RunnerError(f'{task_id}: {report} is missing from {path.parent}')
         if noop:
             return self.verify_noop(task_id, head, worktree, path)
+        if role == 'reviewer':
+            self.verify_review_report(task_id, path)
         if role == 'worker' and not self.git('rev-list', '-n', '1', f"{run['base_sha']}..{head}", cwd=worktree):
             raise RunnerError(f'{task_id}: no new commit for ready; report noop with evidence if already satisfied')
         stat = self.git('diff', '--stat', f"{run['base_sha']}...{sha}", cwd=worktree)
         print(stat)
         changes = {'phase': 'implementing', 'notes': 'ready; next: Review Gate'} if run.get('phase') == 'noop' else {}
         return self.record(task_id, **{field: sha}, **changes)
+
+    def verify_review_report(self, task_id, path):
+        try:
+            report = path.read_text(encoding='utf-8-sig')
+        except (OSError, UnicodeError) as error:
+            raise RunnerError(f'{task_id}: could not read {path}: {error}') from error
+        parts = re.split(r'(?m)^(#{1,2} [^\n]+)\n?', report)
+        sections = {heading.rstrip(): body.strip() for heading, body in zip(parts[1::2], parts[2::2])}
+        for title in ('Spec', 'Standards', 'Correctness', 'Approval reason'):
+            if not sections.get(f'## {title}'):
+                raise RunnerError(f'{task_id}: {path.name} requires a nonempty ## {title} section')
+        checks = sections.get('## Checks', '')
+        if not re.search(r'(?m)^- (?:File|Command) `[^\S\n]*[^\s`][^`\n]*`', checks):
+            raise RunnerError(f'{task_id}: {path.name} requires a checked file or command in ## Checks')
 
     def verify_noop(self, task_id, head, worktree, path):
         try:
@@ -476,7 +492,20 @@ class Runner:
             status = 'pass'
         else:
             return self.ci_failed(task_id, run, target)
+        state = self.pr_merge_state(pr['url'])
+        if state == 'DIRTY':
+            return self.pr_conflict(task_id, run, pr)
         return self.record(task_id, ci_status=status, notes=f'CI {status}; next: Approval Gate')
+
+    def pr_merge_state(self, url, polls=30):
+        """mergeStateStatus, waiting out a transient UNKNOWN while GitHub recomputes after the base advances."""
+        for _ in range(polls):
+            state = json.loads(self.sh('gh', 'pr', 'view', url, '--json', 'mergeStateStatus'))['mergeStateStatus']
+            if state != 'UNKNOWN':
+                return state
+            time.sleep(self.poll_interval)
+        raise RunnerError(f'PR {url} mergeStateStatus stayed UNKNOWN for {polls} polls; '
+                          're-run ship --watch-only once GitHub settles')
 
     def wait_for_pr(self, branch, target, timeout):
         deadline, seen = time.monotonic() + timeout, None
@@ -510,6 +539,17 @@ class Runner:
         self.deliver_prompt(task_id, 'ci_failure', run['worker_terminal_id'], 'ci-failure.md')
         raise RunnerError(f'CI failed for {task_id} (failure {failures}); logs at {log} were sent to the Worker. '
                           'After the fix (and delta review), record the new SHA and re-run ship --watch-only')
+
+    def pr_conflict(self, task_id, run, pr):
+        conflicts = (run.get('pr_conflicts') or 0) + 1
+        self.record(task_id, ci_status='pass', pr_conflicts=conflicts,
+                    notes=f'PR has a merge conflict with {self.session["primary_branch"]} '
+                          f'({conflicts}x); fix sent')
+        self.deliver_prompt(task_id, 'pr_conflict', run['worker_terminal_id'], 'pr-conflict.md')
+        raise RunnerError(f'PR {pr["url"]} for {task_id} has a merge conflict with '
+                          f'{self.session["primary_branch"]}; the fix request was sent to the Worker. '
+                          'After the update (and delta review when non-trivial), record the new SHA and '
+                          're-run ship --watch-only')
 
     # -- finish -----------------------------------------------------------------------------------
 
@@ -615,7 +655,8 @@ class Runner:
             try:
                 self.herdr('space.close', {'id': run['space_id'], 'confirmed': True})
             except RunnerError as error:
-                problems.append(str(error))
+                if 'no space' not in str(error).casefold():
+                    problems.append(str(error))  # already gone (no space) counts as closed
         try:
             self.git('worktree', 'remove', str(worktree))
         except RunnerError as error:
