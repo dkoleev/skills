@@ -34,7 +34,7 @@ Apply `launch_notes.project` and `launch_notes.harnesses[assignment.harness]` wh
 
 ### Runtime restrictions and capacity
 
-For each structured `select`, pass `--runtime` and send a JSON object on stdin. Map an explicit launch restriction such as `codex only` to `allowed_harnesses`. Use `allowed_models` for a restriction on specific Harness/model pairs. Store restrictions in the invocation or Session Record for its lifetime, including retries. A new invocation reads the full project configuration with only its own restrictions.
+Ordinary `select` calls need no `--runtime`: active counts come from the Run Records. Pass `--runtime` and send a JSON object on stdin only to restrict the invocation, supply `capacity`, `quota_remaining` or `available`, correct an observed `active` count, or give a Reviewer selection its `worker` independence metadata. Map an explicit launch restriction such as `codex only` to `allowed_harnesses`. Use `allowed_models` for a restriction on specific Harness/model pairs. Store restrictions in the invocation or Session Record for its lifetime, including retries. A new invocation reads the full project configuration with only its own restrictions.
 
 ```json
 {
@@ -44,7 +44,7 @@ For each structured `select`, pass `--runtime` and send a JSON object on stdin. 
 }
 ```
 
-Read active assignments from Run Records and confirm their terminal state in the Orchestration Backend. Count reserved or starting assignments and live work across roles. Supply `active` for each Harness and model in use. Include `capacity`, `quota_remaining`, and `available` when known from local usage clues, enabled Harnesses, launch capabilities, or user limits. An observed throttle sets `quota_remaining` to `0` for the affected Harness or model for the remainder of the invocation. Missing limits leave capacity or quota unknown. Do not supply Assignment counts: `select` reads them itself. `allowed_models` takes a list of `{ "harness": ..., "model": ... }` pairs, using JSON `null` for a Harness default.
+Read active assignments from Run Records and confirm their terminal state in the Orchestration Backend. Count reserved or starting assignments and live work across roles. Include `capacity`, `quota_remaining`, and `available` when known from local usage clues, enabled Harnesses, launch capabilities, or user limits. An observed throttle sets `quota_remaining` to `0` for the affected Harness or model for the remainder of the invocation. Missing limits leave capacity or quota unknown. `select` also reads the active counts itself from the Run Records (worker in any active phase, reviewer while `review_starting`/`reviewing`); a `--runtime` entry overrides the observed count for the same Harness or model, so supply `active` only to correct it. Do not supply Assignment counts: `select` reads them itself. `allowed_models` takes a list of `{ "harness": ..., "model": ... }` pairs, using JSON `null` for a Harness default.
 
 #### Selection order and Assignment history
 

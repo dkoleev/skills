@@ -24,6 +24,7 @@ from pathlib import Path
 
 from routing_catalog import EFFORTS, catalog, detected_family
 from routing_runtime import Runtime, pair
+from run_state import ACTIVE_PHASES
 
 
 CONFIG = Path('.agents/implement-tasks-routing.json')
@@ -275,6 +276,38 @@ def assignments(common_dir, now=None):
             if when.tzinfo and when >= since and run.get(f'{prefix}_harness'):
                 found.append((run[f'{prefix}_harness'], run.get(f'{prefix}_model'), when))
     return found
+
+
+def active_usage(common_dir):
+    """Active Harness and model counts from the Run Records of in-flight tasks, in runtime-payload shape."""
+    harnesses, models = {}, {}
+    for path in Path(common_dir, 'implement-tasks').glob('*/run.json'):
+        try:
+            run = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        phase = run.get('phase')
+        roles = ('worker', 'reviewer') if phase in ('review_starting', 'reviewing') else ('worker',)
+        for role in roles if phase in ACTIVE_PHASES else ():
+            harness = run.get(f'{role}_harness')
+            if harness:
+                model = run.get(f'{role}_model')
+                key = (harness, None if model is None else str(model))
+                harnesses[harness] = harnesses.get(harness, 0) + 1
+                models[key] = models.get(key, 0) + 1
+    return {'harnesses': {name: {'active': count} for name, count in harnesses.items()},
+            'models': [{'harness': h, 'model': m, 'active': count} for (h, m), count in models.items()]}
+
+
+def with_active(observed, runtime):
+    """Overlay the explicit runtime payload on observed counts; explicit entries win per Harness and model."""
+    harnesses = {**observed['harnesses'], **{name: {**observed['harnesses'].get(name, {}), **usage}
+                                             for name, usage in runtime.get('harnesses', {}).items()}}
+    seen = {(entry.get('harness'), entry.get('model')): entry for entry in observed['models']}
+    for entry in runtime.get('models', []):
+        key = (entry.get('harness'), entry.get('model'))
+        seen[key] = {**seen.get(key, {}), **entry}
+    return {**runtime, 'harnesses': harnesses, 'models': list(seen.values())}
 
 
 def select(config, matches, role, runtime, history=()):
@@ -602,6 +635,10 @@ def main():
                 runtime = json.load(sys.stdin) if arguments.runtime else {}
                 common = subprocess.run(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'],
                                         capture_output=True, text=True, check=True).stdout.strip()
+                if not isinstance(runtime, dict):
+                    raise ValueError('Expected a runtime routing object.')
+                Runtime(runtime)
+                runtime = with_active(active_usage(common), runtime)
                 result = select(config, arguments.matches, arguments.role, runtime, assignments(common))
             print(json.dumps(result))
     except subprocess.CalledProcessError:

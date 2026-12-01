@@ -32,6 +32,40 @@ class RunnerError(Exception):
     pass
 
 
+def ps_quote(value):
+    """One PowerShell 5.1 single-quoted literal that reaches a native program as exactly `value`."""
+    value = re.sub(r'(\\*)"', lambda m: m[1] * 2 + '\\"', value)  # 5.1 does not escape embedded quotes itself
+    if re.search(r'\s', value):
+        value = re.sub(r'(\\+)$', lambda m: m[1] * 2, value)  # 5.1 wraps it in quotes; a final backslash would eat the closer
+    # Typographic quotes are syntax to an outer PowerShell too, so the script stays ASCII and builds them with [char].
+    pieces = [f'[char]{ord(piece)}' if piece in '\u2018\u2019\u201a\u201b' else "'" + piece.replace("'", "''") + "'"
+              for piece in re.split('([\u2018\u2019\u201a\u201b])', value) if piece]
+    return pieces[0] if len(pieces) == 1 and pieces[0][0] == "'" else '(' + '+'.join(["''", *pieces]) + ')'
+
+
+# harness -> (leading flags, model flag, effort flag or codex -c template); see references/harnesses.md
+LAUNCH = {
+    'codex': (['--dangerously-bypass-approvals-and-sandbox', '--no-daemon'], '-m', ['-c', 'model_reasoning_effort="{}"']),
+    'claude': (['--dangerously-skip-permissions'], '--model', ['--effort', '{}']),
+    'pi': (['--approve'], '--model', ['--thinking', '{}']),
+}
+
+
+def build_argv(harness, model, effort, windows=os.name == 'nt'):
+    """Launch argv for a Worker or Reviewer from the launch matrix; Windows goes through PowerShell for .ps1 shims."""
+    if harness not in LAUNCH:
+        raise RunnerError(f'no launch recipe for harness {harness!r}; pass --argv')
+    flags, model_flag, effort_flag = LAUNCH[harness]
+    dynamic = [] if model is None else [(model_flag, str(model))]
+    if effort not in (None, 'default'):
+        dynamic.append((effort_flag[0], effort_flag[1].format(effort)))
+    if not windows:
+        return [harness, *(part for pair in dynamic for part in pair), *flags]
+    # Dynamic values are always quoted so PowerShell treats them as data, never syntax.
+    quoted = [part for flag, value in dynamic for part in (flag, ps_quote(value))]
+    return ['powershell', '-NoLogo', '-Command', ' '.join([harness, *quoted, *flags])]
+
+
 def command(argv, cwd=None):
     """Default injectable runner: (returncode, stdout, stderr). Resolves Windows .cmd shims such as gh or backlog."""
     try:
@@ -565,7 +599,8 @@ def main(argv=None, run=command):
     for name, role in (('dispatch', 'worker'), ('review', 'reviewer')):
         sub = commands.add_parser(name, help=f'launch the {role} for a task and deliver its prompt')
         sub.add_argument('task_id')
-        sub.add_argument('--argv', required=True, help=f'JSON launch argv for the {role} harness')
+        sub.add_argument('--argv', help=f'JSON launch argv for the {role} harness; default: built from {role}_harness, '
+                         f'{role}_model and {role}_effort')
         sub.add_argument('pairs', nargs='*', help=f'assignment fields, e.g. {role}_harness=codex {role}_model=...')
     verify = commands.add_parser('verify-report', help='check a Worker ready or Reviewer pass report, then record '
                                                        'submitted_sha or reviewed_sha')
@@ -592,10 +627,22 @@ def main(argv=None, run=command):
         if args.command == 'status-pane':
             result = runner.status_pane()
         elif args.command in ('dispatch', 'review'):
-            launch = json.loads(args.argv)
+            assignment = run_state.parse_pairs(args.pairs)
+            for pair in args.pairs:  # model and effort are text; parse_pairs would turn `123` into an integer
+                key, _, raw = pair.partition('=')
+                if key.endswith(('_model', '_effort')) and not isinstance(assignment[key], (str, type(None))):
+                    assignment[key] = raw
+            if args.argv is None:
+                role = 'worker' if args.command == 'dispatch' else 'reviewer'
+                if not assignment.get(f'{role}_harness'):
+                    raise RunnerError(f'pass --argv or {role}_harness=<harness> to build it')
+                launch = build_argv(assignment[f'{role}_harness'], assignment.get(f'{role}_model'),
+                                    assignment.get(f'{role}_effort'))
+            else:
+                launch = json.loads(args.argv)
             if not (isinstance(launch, list) and launch):
                 raise RunnerError('--argv must be a non-empty JSON list')
-            result = getattr(runner, args.command)(args.task_id, launch, run_state.parse_pairs(args.pairs))
+            result = getattr(runner, args.command)(args.task_id, launch, assignment)
         elif args.command == 'verify-report':
             result = runner.verify_report(args.task_id, args.role, args.sha, args.token)
         elif args.command == 'ship':
