@@ -126,6 +126,15 @@ def render(base):
                 summary = (base / run['task_id'] / 'summary.md').as_uri()
                 lines.append(f"- **{run['task_id']}:** {run.get('approval_reason') or run.get('notes') or 'see summary'}"
                              f" · [summary.md]({summary}) · `approve {run['task_id']}`")
+    noops = [run for run in runs if run.get('phase') in ('noop', 'noop_closed')]
+    if noops:
+        lines += ['', '## Already Satisfied', '']
+        for run in noops:
+            task_id = run['task_id']
+            report = (base / task_id / 'noop-report.md').as_uri()
+            action = (f' · `close {task_id}` or `archive {task_id}` and clean up the worktree'
+                      if run['phase'] == 'noop' else '')
+            lines.append(f'- **{task_id}** · [noop-report.md]({report}){action}')
     timed = [run for run in runs if run.get('phase_log')]
     if timed:
         lines += ['', '## Run Metrics']

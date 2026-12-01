@@ -26,6 +26,8 @@ import run_state
 SCRIPTS = Path(__file__).resolve().parent
 READY_CI = ('pass', 'no-checks')
 USAGE = re.compile(r'tokens?|\$\d|cost', re.I)
+NOOP_EVIDENCE = re.compile(r'- (#\d+|Task) `(file|commit):([^`]+)` \S.*')
+COMMIT_ID = re.compile(r'[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?')
 
 
 class RunnerError(Exception):
@@ -99,8 +101,6 @@ class Runner:
                    if not self.session.get(k)]
         if missing:
             raise RunnerError(f"session.json lacks {', '.join(missing)}: record them with run_state.py start")
-        if self.session['backend'] != 'gui':
-            raise RunnerError('runner.py drives Herdr GUI only; under Herdr TUI follow references/herdr-dispatch.md')
         self.repo = Path(self.session['primary_checkout'])
 
     # -- plumbing ---------------------------------------------------------------------------------
@@ -386,11 +386,18 @@ class Runner:
             self.record(task_id, notes=f'review prompt undelivered: {error}')
             raise
 
-    def verify_report(self, task_id, role, sha, token):
-        """Check a Worker ready or Reviewer pass report against the Run Record and worktree, then record the SHA."""
+    def verify_report(self, task_id, role, sha, token, verdict=None):
+        """Verify the report against the Run Record and preserve the accepted result."""
+        default = {'worker': 'ready', 'reviewer': 'pass'}[role]
+        verdict = verdict or default
+        noop = role == 'worker' and verdict == 'noop'
+        if verdict != default and not noop:
+            raise RunnerError(f'{task_id}: {role} cannot report {verdict}')
         run = self.load(task_id)
         key, report, field = (('impl_token', 'ready-report.md', 'submitted_sha') if role == 'worker'
                               else ('review_token', 'review-report.md', 'reviewed_sha'))
+        if noop:
+            report = 'noop-report.md'
         for need in (key, 'worktree_path', 'base_sha'):
             if not run.get(need):
                 raise RunnerError(f'{task_id}: {need} is unset in the Run Record')
@@ -398,15 +405,55 @@ class Runner:
             raise RunnerError(f'{task_id}: token {token} does not match the recorded {key}')
         worktree = Path(run['worktree_path'])
         head = self.git('rev-parse', 'HEAD', cwd=worktree)
-        if head != sha:
+        if noop:
+            if sha != 'none' or head != run['base_sha']:
+                raise RunnerError(f'{task_id}: noop requires sha=none and worktree HEAD must match the dispatch base')
+            if any(run.get(key) for key in ('submitted_sha', 'reviewed_sha', 'pr_url')) or run.get('phase') == 'noop_closed':
+                raise RunnerError(f'{task_id}: noop requires a task without a prior submission, PR, or closure')
+        elif head != sha:
             raise RunnerError(f'{task_id}: worktree HEAD {head[:7]} differs from the reported sha {sha[:7]}')
         if self.git('status', '--porcelain', cwd=worktree):
             raise RunnerError(f'{task_id}: {worktree} has uncommitted changes')
-        if not (worktree / '.implement-tasks' / task_id / report).is_file():
-            raise RunnerError(f'{task_id}: {report} is missing from {worktree / ".implement-tasks" / task_id}')
+        path = worktree / '.implement-tasks' / task_id / report
+        if not path.is_file():
+            raise RunnerError(f'{task_id}: {report} is missing from {path.parent}')
+        if noop:
+            return self.verify_noop(task_id, head, worktree, path)
+        if role == 'worker' and not self.git('rev-list', '-n', '1', f"{run['base_sha']}..{head}", cwd=worktree):
+            raise RunnerError(f'{task_id}: no new commit for ready; report noop with evidence if already satisfied')
         stat = self.git('diff', '--stat', f"{run['base_sha']}...{sha}", cwd=worktree)
         print(stat)
-        return self.record(task_id, **{field: sha})
+        changes = {'phase': 'implementing', 'notes': 'ready; next: Review Gate'} if run.get('phase') == 'noop' else {}
+        return self.record(task_id, **{field: sha}, **changes)
+
+    def verify_noop(self, task_id, head, worktree, path):
+        try:
+            evidence = path.read_text(encoding='utf-8-sig')
+        except (OSError, UnicodeError) as error:
+            raise RunnerError(f'{task_id}: could not read {path}: {error}') from error
+        card = self.card(task_id)
+        required = {f"#{item['index']}" for item in card.get('acceptanceCriteria') or []} or {'Task'}
+        covered = set()
+        for line in evidence.splitlines():
+            match = NOOP_EVIDENCE.fullmatch(line.strip())
+            if not match:
+                continue
+            criterion, kind, reference = match.groups()
+            if criterion not in required:
+                raise RunnerError(f'{task_id}: unexpected evidence for {criterion}')
+            if kind == 'file':
+                code, object_type, _ = self.run(['git', '-C', str(worktree), 'cat-file', '-t', f'{head}:{reference}'],
+                                                str(worktree))
+                if code != 0 or object_type.strip() != 'blob':
+                    raise RunnerError(f'{task_id}: {criterion} references {reference}, which is not a tracked file at {head[:7]}')
+            elif not COMMIT_ID.fullmatch(reference) or not self.ok(
+                    'git', '-C', str(worktree), 'merge-base', '--is-ancestor', reference, head):
+                raise RunnerError(f'{task_id}: {criterion} requires a full commit SHA from the dispatch base history')
+            covered.add(criterion)
+        if required - covered:
+            raise RunnerError(f"{task_id}: missing evidence for {', '.join(sorted(required - covered))} in {path.name}")
+        (self.base / task_id / path.name).write_text(evidence, encoding='utf-8')
+        return self.record(task_id, phase='noop', notes='already satisfied; awaiting closure decision')
 
     # -- ship -------------------------------------------------------------------------------------
 
@@ -657,10 +704,10 @@ def main(argv=None, run=command):
         sub.add_argument('--argv', help=f'JSON launch argv for the {role} harness; default: built from {role}_harness, '
                          f'{role}_model and {role}_effort')
         sub.add_argument('pairs', nargs='*', help=f'assignment fields, e.g. {role}_harness=codex {role}_model=...')
-    verify = commands.add_parser('verify-report', help='check a Worker ready or Reviewer pass report, then record '
-                                                       'submitted_sha or reviewed_sha')
+    verify = commands.add_parser('verify-report', help='verify a Worker ready/noop or Reviewer pass report')
     verify.add_argument('task_id')
     verify.add_argument('--role', required=True, choices=('worker', 'reviewer'))
+    verify.add_argument('--verdict', choices=('ready', 'noop', 'pass'), help='defaults to ready for Worker or pass for Reviewer')
     verify.add_argument('--sha', required=True)
     verify.add_argument('--token', required=True)
     ship = commands.add_parser('ship', help='send SHIP_PR, verify the PR head against the verified SHA, watch CI')
@@ -679,6 +726,9 @@ def main(argv=None, run=command):
 
     try:
         runner = Runner(run_state.state_dir(), run)
+        allowed_backends = ('gui', 'tui') if args.command == 'verify-report' else ('gui',)
+        if runner.session['backend'] not in allowed_backends:
+            raise RunnerError('runner.py drives Herdr GUI only; under Herdr TUI follow references/herdr-dispatch.md')
         if args.command == 'status-pane':
             result = runner.status_pane()
         elif args.command == 'send':
@@ -701,7 +751,7 @@ def main(argv=None, run=command):
                 raise RunnerError('--argv must be a non-empty JSON list')
             result = getattr(runner, args.command)(args.task_id, launch, assignment)
         elif args.command == 'verify-report':
-            result = runner.verify_report(args.task_id, args.role, args.sha, args.token)
+            result = runner.verify_report(args.task_id, args.role, args.sha, args.token, args.verdict)
         elif args.command == 'ship':
             result = runner.ship(args.task_id, args.watch_only, args.timeout)
         else:
