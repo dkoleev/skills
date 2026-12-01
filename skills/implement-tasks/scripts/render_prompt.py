@@ -20,7 +20,7 @@ from run_state import parse_pairs, read, state_dir
 SKILL_DIR = Path(__file__).resolve().parent.parent
 TEMPLATES = SKILL_DIR / 'templates'
 PLACEHOLDER = re.compile(r'\{\{(\w+)\}\}')
-DEFAULTS = {'runner_notes': 'None.', 'rules_file': 'none (not configured)'}
+DEFAULTS = {'runner_notes': 'None.', 'rules_file': '(path not recorded by the Runner)'}
 SEND_CMD = {'gui': 'hc send', 'tui': 'herdr agent prompt'}
 
 

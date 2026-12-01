@@ -78,6 +78,10 @@ class RenderTest(unittest.TestCase):
         self.assertIn('.agents/skills/task-review/SKILL.md', text)
         self.assertIn('Verification gap: no device run.', text)
         self.assertEqual(text.count('## Mandatory guardrails'), 1)
+        completion = text.split('## Completion criterion\n', 1)[1]
+        for fragment in ('.implement-tasks/TASK-7/review-report.md', '## Spec', '## Standards',
+                         '## Correctness', '## Checks', '## Approval reason'):
+            self.assertIn(fragment, completion)
 
     def test_tui_backend_uses_herdr_agent_prompt(self):
         text = render_prompt.render('worker', self.values(backend='tui'))
