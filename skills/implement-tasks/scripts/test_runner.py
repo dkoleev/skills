@@ -577,6 +577,31 @@ class SendTest(RunnerTest):
                 redirect_stdout(io.StringIO()):
             self.assertEqual(runner.main(['send', 'TASK-7', 'worker', 'go'], self.fake), 1)
 
+    def test_a_busy_panes_own_turn_increment_is_not_submission_evidence(self):
+        # The turn counter goes up when status leaves working: the pane's own turn can
+        # finish while hc send drops the Enter, leaving the message unsent at turn N+1.
+        self.fake.agent_script['t-worker'] = [('working', 3), ('done', 4)]
+        self.fake.screen['t-worker'] = 'fix the login'
+        result = self.send()
+        self.assertEqual(result['outcome'], 'submitted')
+        self.assertEqual(self.fake.sends, 1)
+        self.assertEqual(self.fake.enters, 1)  # the unsent message was submitted with Enter
+
+    def test_a_busy_pane_whose_next_turn_ran_confirms_without_enter(self):
+        # Turn N+2 means a turn beyond the pane's own finishing one consumed the message.
+        self.fake.agent_script['t-worker'] = [('working', 3), ('done', 5)]
+        result = self.send()
+        self.assertEqual(result['outcome'], 'submitted')
+        self.assertEqual(self.fake.enters, 0)
+        self.assertFalse(self.fake.has('hc', 'read'))
+
+    def test_a_busy_pane_finishing_without_unsent_input_is_reported(self):
+        self.fake.agent_script['t-worker'] = [('working', 3), ('done', 4)]
+        self.fake.screen['t-worker'] = 'nothing relevant'
+        with self.assertRaisesRegex(runner.RunnerError, 'unverified'):
+            self.send()
+        self.assertEqual(self.fake.enters, 0)
+
 
 class StatusPaneTest(RunnerTest):
     def test_opens_a_status_pane_beside_the_runner_and_saves_its_ids(self):

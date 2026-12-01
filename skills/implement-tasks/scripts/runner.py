@@ -176,11 +176,26 @@ class Runner:
                 return self.record(task_id, **update)
             return self.load(task_id)
 
+    def verify_sent(self, terminal, baseline_state, baseline_turn, polls, interval):
+        """True when evidence ties a turn to this send. A working status means the pane took
+        the message (its own running turn, or a new one). Otherwise only a turn increment
+        beyond the one the baseline turn's own finish explains counts: the turn counter goes
+        up when status leaves working, so a working baseline gains one spurious increment
+        when that turn ends, with or without our message."""
+        for _ in range(polls):
+            live, state, turn = delivery.agent_state(self.run, terminal)
+            if not live:
+                raise RunnerError(f'{terminal} is not live')
+            if state == 'working' or turn > baseline_turn + (1 if baseline_state == 'working' else 0):
+                return True
+            time.sleep(interval)
+        return False
+
     def send(self, task_id, role, text, verify_polls=6, interval=1.0, read_lines=40):
         """Send a short peer message to the task's Worker or Reviewer and verify submission:
-        poll until status.state turns working or the turn counter increments; when it does not
-        and the message sits unsent in the input box, submit it with one Enter, never re-pasting.
-        A pane that is already working accepts the message without an extra Enter."""
+        poll until the pane is working or a turn increment is tied to this send; when it does
+        not and the message sits unsent in the input box, submit it with one Enter, never
+        re-pasting. A pane that is already working accepts the message without an extra Enter."""
         run = self.load(task_id)
         key = 'review_terminal_id' if role == 'reviewer' else 'worker_terminal_id'
         terminal = run.get(key)
@@ -190,14 +205,14 @@ class Runner:
             _, state, turn = delivery.agent_state(self.run, terminal)
             delivery.call(self.run, ['send', '--json', terminal, text], f'hc send {terminal}')
             result = {'outcome': 'submitted', 'terminal': terminal, 'detail': text, 'was': state}
-            if delivery.verify_submitted(self.run, terminal, turn, polls=verify_polls, interval=interval):
+            if self.verify_sent(terminal, state, turn, verify_polls, interval):
                 return result
             screen = delivery.read_screen(self.run, terminal, read_lines)
             if not delivery.unsent_input(screen, text):
                 raise RunnerError(f'message to {terminal} ({role}) unverified: the pane is not working and no '
                                   'unsent input is visible; inspect it with hc read')
             delivery.press_enter(self.run, terminal)
-            if delivery.verify_submitted(self.run, terminal, turn, polls=verify_polls, interval=interval):
+            if self.verify_sent(terminal, state, turn, verify_polls, interval):
                 return {**result, 'enter': True}
         except delivery.DeliveryFailure as failure:
             raise RunnerError(f'message to {terminal} ({role}) not delivered: {failure}') from None
