@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Reliable prompt delivery to an hc agent terminal: wait for a stable ready state (idle,
-or done after a finished turn), send a short pointer, verify the message was submitted, and
-press Enter on unsent input instead of re-pasting."""
+"""Deliver and verify prompts and peer messages sent to an hc agent terminal."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -23,6 +22,8 @@ LEFTOVER_LINES = 12               # screen tail scanned for unsent input
 MATCH_CHARS = 48                  # message head/tail matched against the screen tail
 READY_STATES = ('idle', 'done')   # hc reports 'done' after a finished turn; both accept input
 STARTUP_POLLS = 31                # initial probe plus 30 one-second intervals by default
+BUSY_POLLS = 300
+COMPOSER_PROMPT = re.compile(r'^\s*[›❯](?:\s|$)')
 
 
 class DeliveryFailure(Exception):
@@ -143,6 +144,73 @@ def unsent_input(screen, message):
     return bool(head) and (head in tail or end in tail)
 
 
+def peer_input(screen, message):
+    # Codex and Claude also show prompts in the transcript above the composer.
+    lines = screen.splitlines()
+    for index in range(len(lines) - 1, -1, -1):
+        if COMPOSER_PROMPT.match(lines[index]):
+            lines = lines[index:]
+            break
+    return unsent_input('\n'.join(lines), message)
+
+
+def check_after_busy_turn(run, terminal, message, baseline_turn, *, polls, interval, read_lines):
+    """Return (turn, leftover, consumed) once the original turn has ended."""
+    finished_turn = baseline_turn + 1
+    for _ in range(polls):
+        live, state, turn = agent_state(run, terminal)
+        if not live:
+            raise DeliveryFailure(f'{terminal} is not live', 'gone')
+        if state not in (*READY_STATES, 'working'):
+            raise DeliveryFailure(f'{terminal} cannot accept input (status: {state})', 'unverified')
+        newer_turn = state == 'working' and turn >= finished_turn
+        if state in READY_STATES or newer_turn:
+            leftover = peer_input(read_screen(run, terminal, read_lines), message)
+            if state in READY_STATES or not leftover:
+                return max(turn, finished_turn), leftover, newer_turn or turn > finished_turn
+        time.sleep(interval)
+    raise DeliveryFailure(f'{terminal} stayed busy; submission unverified, inspect it with hc read', 'busy')
+
+
+def send_peer(run, terminal, message, *, busy_polls=BUSY_POLLS, verify_polls=6,
+              interval=1.0, read_lines=40):
+    """Send once, then verify submission and recover a leftover draft with one Enter."""
+    try:
+        live, state, turn = agent_state(run, terminal)
+        if not live:
+            raise DeliveryFailure(f'{terminal} is not live', 'gone')
+        receipt = call(run, ['send', '--json', terminal, message], f'hc send {terminal}')
+        # A send can wait behind a draft. Prefer the snapshot at the time of the paste.
+        if isinstance(receipt.get('status'), str):
+            state = receipt['status']
+        if isinstance(receipt.get('turn'), int):
+            turn = receipt['turn']
+
+        result = {'outcome': 'submitted', 'terminal': terminal, 'detail': message, 'was': state}
+        if state == 'working':
+            turn, leftover, consumed = check_after_busy_turn(
+                run, terminal, message, turn, polls=busy_polls, interval=interval, read_lines=read_lines)
+        else:
+            if verify_submitted(run, terminal, turn, polls=verify_polls, interval=interval):
+                return result
+            leftover = peer_input(read_screen(run, terminal, read_lines), message)
+            consumed = False
+
+        if not leftover:
+            if consumed:
+                return result
+            raise DeliveryFailure('submission unverified; inspect the pane with hc read', 'unverified')
+
+        press_enter(run, terminal)
+        if verify_submitted(run, terminal, turn, polls=verify_polls, interval=interval):
+            return {**result, 'enter': True}
+        raise DeliveryFailure('submission still unsent after one Enter press; inspect the pane with hc read',
+                              'unsent')
+    except DeliveryFailure as failure:
+        kind = 'gone' if failure.kind == 'not_found' else failure.kind
+        return {'outcome': kind, 'terminal': terminal, 'detail': str(failure)}
+
+
 def deliver(run, terminal, message, *, stable_polls=2, idle_polls=300, startup_polls=1, send_retries=3,
             verify_polls=6, enter_retries=2, interval=1.0, read_lines=40):
     """Deliver one message to an agent terminal; return {'outcome', 'terminal', 'detail'}.
@@ -202,10 +270,12 @@ def main(argv=None, run=None):
                         help='advance a starting Worker or Reviewer after verified prompt delivery')
     parser.add_argument('--message', metavar='TEXT',
                         help='deliver this short message directly (SHIP_PR handoff, correction pointer)')
+    parser.add_argument('--peer', action='store_true',
+                        help='send --message once, then verify submission after a busy turn')
     parser.add_argument('--stable-polls', type=int, default=2,
                         help='consecutive ready-state (idle/done) polls required before sending (default: 2)')
     parser.add_argument('--idle-polls', type=int, default=300,
-                        help='max polls while waiting for a stable idle (default: 300)')
+                        help='max polls for readiness (in peer mode, after a busy send; default: 300)')
     parser.add_argument('--send-retries', type=int, default=3,
                         help='status_mismatch retries before giving up (default: 3)')
     parser.add_argument('--verify-polls', type=int, default=6,
@@ -220,6 +290,8 @@ def main(argv=None, run=None):
 
     if bool(args.prompt_file) == bool(args.message):
         parser.error('pass exactly one of --prompt-file (with --dest-dir) or --message')
+    if args.peer and not args.message:
+        parser.error('--peer requires --message')
     if args.resume_run:
         if not args.prompt_file:
             parser.error('--resume-run requires --prompt-file')
@@ -241,11 +313,15 @@ def main(argv=None, run=None):
     else:
         message = args.message
 
-    result = deliver(run or hc_command, args.terminal, message, stable_polls=args.stable_polls,
-                     idle_polls=args.idle_polls, send_retries=args.send_retries,
-                     verify_polls=args.verify_polls, enter_retries=args.enter_retries,
-                     interval=args.interval, read_lines=args.read_lines,
-                     startup_polls=STARTUP_POLLS if args.resume_run else 1)
+    if args.peer:
+        result = send_peer(run or hc_command, args.terminal, message, busy_polls=args.idle_polls,
+                           verify_polls=args.verify_polls, interval=args.interval, read_lines=args.read_lines)
+    else:
+        result = deliver(run or hc_command, args.terminal, message, stable_polls=args.stable_polls,
+                         idle_polls=args.idle_polls, send_retries=args.send_retries,
+                         verify_polls=args.verify_polls, enter_retries=args.enter_retries,
+                         interval=args.interval, read_lines=args.read_lines,
+                         startup_polls=STARTUP_POLLS if args.resume_run else 1)
     if result['outcome'] == 'submitted' and args.resume_run:
         latest = run_state.read(args.resume_run)
         if run_state.initial_prompt_update(latest, args.terminal) == update:

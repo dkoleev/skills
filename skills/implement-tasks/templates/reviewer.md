@@ -8,7 +8,7 @@ You are the Reviewer for Backlog task `{{task_id}}`. Review the Worker's submitt
 - Diff under review: `git diff {{base_sha}}...{{submitted_sha}}`
 - Review Depth: `{{review_depth}}`
 - Review token: `{{review_token}}`
-- Worker: `{{worker_name}}` (terminal `{{worker_terminal_id}}`, pane `{{worker_pane_id}}`), message it with `{{send_cmd}}`
+- Worker: `{{worker_name}}` (terminal `{{worker_terminal_id}}`, pane `{{worker_pane_id}}`), use the peer-message command in the guardrails
 - Runner terminal: `{{runner_terminal_id}}`
 - Review progress: `{{worktree_path}}/.implement-tasks/{{task_id}}/review-state.json`
 - Auto-merge rules: `{{rules_file}}`
@@ -37,7 +37,7 @@ Read `{{worktree_path}}/.implement-tasks/{{task_id}}/ready-report.md` and the ar
 
 ## Protocol
 
-Follow `.agents/skills/task-review/SKILL.md` in the worktree when present. Otherwise use the three-axis protocol in `{{skill_dir}}/references/herdr-dispatch.md#run-the-review-loop-gui--tui`. In short:
+Follow `.agents/skills/task-review/SKILL.md` in the worktree when present. Otherwise use the three-axis protocol in `{{skill_dir}}/references/herdr-dispatch.md#run-the-review-loop`. In short:
 
 - Report **Spec**, **Standards**, and **Correctness** under separate headings; passing one axis never masks another.
 - Only `blocking` findings open correction rounds; send them to the Worker in one consolidated message with axis, `file:line`, the concrete case, and expected behaviour. A Correctness finding is `blocking` only when its failing input is reachable in production. `note` findings go in your final report.

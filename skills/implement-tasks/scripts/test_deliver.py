@@ -229,6 +229,31 @@ class MainTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(self.fake.sends, [message])
 
+    def test_peer_cli_recovers_a_collapsed_paste_after_the_busy_turn(self):
+        fake = FakeHC(status='working', turn=3)
+        fake.status_sequence = ['working', 'working', 'done']
+
+        def paste(message):
+            fake.screen = '› [Pasted Content 64 chars]'
+
+        def submit():
+            fake.status, fake.turn, fake.screen = 'working', 4, ''
+
+        fake.on_send, fake.on_enter = paste, submit
+        code = deliver.main([TERMINAL, '--peer', '--message', 'round fixed', '--interval', '0'], run=fake)
+        self.assertEqual(code, 0)
+        self.assertEqual(fake.sends, ['round fixed'])
+        self.assertEqual(fake.enters, 1)
+
+    def test_peer_cli_times_out_without_touching_the_busy_composer(self):
+        fake = FakeHC(status='working', turn=3, screen='› round fixed')
+        code = deliver.main([TERMINAL, '--peer', '--message', 'round fixed',
+                             '--idle-polls', '2', '--interval', '0'], run=fake)
+        self.assertEqual(code, 1)
+        self.assertEqual(fake.sends, ['round fixed'])
+        self.assertEqual(fake.enters, 0)
+        self.assertFalse(any(argv[1] == 'read' for argv in fake.log))
+
     def test_nonzero_exit_when_delivery_fails(self):
         fake = FakeHC(screen='pi')
         code = deliver.main([TERMINAL, '--message', 'ping', '--interval', '0'], run=fake)

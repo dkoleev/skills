@@ -659,15 +659,15 @@ class SendTest(RunnerTest):
     def send(self, role='worker', text='fix the login', **kwargs):
         return self.runner().send('TASK-7', role, text, interval=0, verify_polls=1, read_lines=40, **kwargs)
 
-    def test_a_working_pane_receives_the_message_without_a_duplicate_enter(self):
-        self.fake.agent_script['t-worker'] = [('working', 3)]
+    def test_waits_for_a_working_pane_before_recovering_leftover_input(self):
+        self.fake.agent_script['t-worker'] = [('working', 3), ('working', 3), ('done', 4)]
+        self.fake.screen['t-worker'] = '› fix the login'
         result = self.send()
         self.assertEqual((result['outcome'], result['terminal'], result['detail']),
                          ('submitted', 't-worker', 'fix the login'))
-        self.assertEqual(self.fake.sends, 1)
-        self.assertEqual(self.fake.enters, 0)
-        self.assertFalse(self.fake.has('hc', 'read'))
-        self.assertFalse(self.fake.has('hc', 'keys'))
+        self.assertEqual((self.fake.sends, self.fake.enters), (1, 1))
+        calls = [c[1] for c in self.fake.calls if c[0] == 'hc']
+        self.assertEqual(calls[:6], ['get', 'send', 'get', 'get', 'read', 'keys'])
 
     def test_unsent_input_is_submitted_with_one_enter(self):
         self.fake.agent_script['t-worker'] = [('idle', 0)]
@@ -694,7 +694,7 @@ class SendTest(RunnerTest):
         self.assertEqual(self.fake.enters, 0)
 
     def test_the_role_picks_the_terminal_and_a_missing_one_is_refused(self):
-        self.fake.agent_script['t-review'] = [('working', 1)]
+        self.fake.agent_script['t-review'] = [('idle', 1), ('working', 1)]
         self.assertEqual(self.send(role='reviewer')['terminal'], 't-review')
         self.set_run(review_terminal_id=None)
         with self.assertRaisesRegex(runner.RunnerError, 'review_terminal_id is unset'):
@@ -713,7 +713,7 @@ class SendTest(RunnerTest):
         self.assertEqual(self.fake.enters, 1)
 
     def test_the_cli_returns_zero_only_on_a_submitted_message(self):
-        self.fake.agent_script['t-worker'] = [('working', 0)]
+        self.fake.agent_script['t-worker'] = [('idle', 0), ('working', 0)]
         with mock.patch.object(runner.run_state, 'state_dir', return_value=self.base), \
                 redirect_stdout(io.StringIO()):
             self.assertEqual(runner.main(['send', 'TASK-7', 'worker', 'go'], self.fake), 0)
@@ -735,10 +735,18 @@ class SendTest(RunnerTest):
     def test_a_busy_pane_whose_next_turn_ran_confirms_without_enter(self):
         # Turn N+2 means a turn beyond the pane's own finishing one consumed the message.
         self.fake.agent_script['t-worker'] = [('working', 3), ('done', 5)]
+        self.fake.screen['t-worker'] = '› fix the login\n\n• Fixed.\n\n› '
         result = self.send()
         self.assertEqual(result['outcome'], 'submitted')
         self.assertEqual(self.fake.enters, 0)
-        self.assertFalse(self.fake.has('hc', 'read'))
+        self.assertTrue(self.fake.has('hc', 'read'))
+
+    def test_a_new_working_turn_with_an_empty_composer_confirms_submission(self):
+        self.fake.agent_script['t-worker'] = [('working', 3), ('working', 4)]
+        self.fake.screen['t-worker'] = '› fix the login\n\n• Working\n\n› '
+        self.assertEqual(self.send()['outcome'], 'submitted')
+        self.assertTrue(self.fake.has('hc', 'read'))
+        self.assertEqual(self.fake.enters, 0)
 
     def test_a_busy_pane_finishing_without_unsent_input_is_reported(self):
         self.fake.agent_script['t-worker'] = [('working', 3), ('done', 4)]

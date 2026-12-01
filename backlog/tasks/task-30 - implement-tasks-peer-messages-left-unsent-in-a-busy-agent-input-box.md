@@ -1,9 +1,11 @@
 ---
 id: TASK-30
 title: 'implement-tasks: peer messages left unsent in a busy agent input box'
-status: To Do
-assignee: []
+status: Done
+assignee:
+  - '@codex'
 created_date: '2026-12-01T17:11:16Z'
+updated_date: '2026-12-01T17:20:04Z'
 labels: []
 dependencies: []
 priority: medium
@@ -30,8 +32,26 @@ Direction:
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Reproduce: a peer message sent to a working codex pane is left unsubmitted, and the current guardrail check reports it as delivered
-- [ ] #2 Worker and Reviewer peer messages go through a scripted send that verifies submission after a busy turn and presses Enter once without re-pasting
-- [ ] #3 runner.py send no longer treats a working target as delivered without checking for leftover composer text
-- [ ] #4 Skill tests cover a busy target with leftover text, a busy target that consumed it, and an idle target
+- [x] #1 Reproduce: a peer message sent to a working codex pane is left unsubmitted, and the current guardrail check reports it as delivered
+- [x] #2 Worker and Reviewer peer messages go through a scripted send that verifies submission after a busy turn and presses Enter once without re-pasting
+- [x] #3 runner.py send no longer treats a working target as delivered without checking for leftover composer text
+- [x] #4 Skill tests cover a busy target with leftover text, a busy target that consumed it, and an idle target
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Reproduce the false positive by replaying the busy-pane status and composer sequence. 2. Share a bounded peer-send path between deliver.py and runner.py, using the send receipt as the baseline and checking the composer after a busy turn. 3. Update rendered prompts and dispatch instructions, then verify recovery, consumption, idle delivery, and timeouts.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+The TASK-38 incident provides the live symptom. Replayed the busy-pane state and leftover composer text in SendTest. Before the fix, runner.py reported submitted with zero Enter presses, matching the old guardrail acceptance of working. After the fix, the same fixture waits for the turn, checks the composer, and presses Enter once after one send. The peer CLI, Runner, and rendered Worker/Reviewer prompts are covered by 92 passing skill tests, including consumed messages, idle targets, and timeouts. No new live Codex reproduction was run.
+<!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Herdr GUI Worker and Reviewer peer messages use deliver.py --peer, and runner.py send uses the same function. A busy send waits for the original turn, checks the composer, and submits a leftover draft with one Enter without re-pasting. The documented TASK-38 failure was replayed as a regression test that failed before the fix and passed after it. All 92 skill tests passed, as did documentation checks and 25 routing and Run State tests in a clean temporary copy.
+<!-- SECTION:FINAL_SUMMARY:END -->

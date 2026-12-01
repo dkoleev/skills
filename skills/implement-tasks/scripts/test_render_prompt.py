@@ -55,6 +55,8 @@ class RenderTest(unittest.TestCase):
                 text = render_prompt.render(template, self.values())
                 self.assertNotIn('{{', text.replace('{{email}}', ''))
                 self.assertIn('TASK-7', text)
+                if template in ('worker', 'reviewer'):
+                    self.assertIn('/scripts/deliver.py" <peer_terminal_id> --peer --message', text)
         self.assertEqual(self.cards[0], ('TASK-7', 'C:/repo'))
 
     def test_worker_carries_card_run_record_and_guardrails(self):
