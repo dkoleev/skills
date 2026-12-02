@@ -3,9 +3,11 @@ id: TASK-34
 title: >-
   implement-tasks: sync review round from review-state.json and fix usage
   capture regex
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - worker-task-34
 created_date: '2026-12-02T14:25:12Z'
+updated_date: '2026-12-02T14:36:31Z'
 labels: []
 dependencies: []
 priority: medium
