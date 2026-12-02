@@ -3,10 +3,11 @@ id: TASK-32
 title: >-
   implement-tasks: add agy to runner.py LAUNCH and raise startup poll budget for
   slow Windows harnesses
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - worker-task-32
 created_date: '2026-12-02T14:24:58Z'
-updated_date: '2026-12-02T14:37:01Z'
+updated_date: '2026-12-02T14:37:49Z'
 labels: []
 dependencies: []
 priority: high
