@@ -389,6 +389,27 @@ class VerifyReportTest(RunnerTest):
         self.assertEqual((run['reviewed_sha'], run['submitted_sha']), (WORK_SHA, None))
         self.assertTrue(self.fake.has('diff', '--stat', f'{BASE_SHA}...{WORK_SHA}'))
 
+    def test_reviewer_pass_syncs_the_correction_round(self):
+        self.review_report()
+        for previous, current in ((0, 3), (0, 1), (2, 0)):
+            with self.subTest(previous=previous, current=current):
+                self.set_run(review_token='rev-1', round=previous)
+                self.report('review-state.json', json.dumps({'task_id': 'TASK-7', 'round': current}))
+                with mock.patch.object(runner.run_state, 'state_dir', return_value=self.base), redirect_stdout(io.StringIO()):
+                    self.assertEqual(runner.main(['verify-report', 'TASK-7', '--role', 'reviewer', '--sha', WORK_SHA,
+                                                  '--token', 'rev-1'], self.fake), 0)
+                self.assertEqual(self.run_record()['round'], current)
+
+    def test_reviewer_pass_preserves_the_round_without_usable_review_state(self):
+        self.set_run(review_token='rev-1', round=2)
+        self.review_report()
+        for state in (None, '{', '[]', '{}', '{"round": "3"}', '{"round": true}', '{"round": 1.5}', '{"round": -1}'):
+            with self.subTest(state=state):
+                if state is not None:
+                    self.report('review-state.json', state)
+                self.verify()
+                self.assertEqual(self.run_record()['round'], 2)
+
     def test_reviewer_pass_requires_findings_or_an_explicit_clear_result_on_each_axis(self):
         for axis in ('Spec', 'Standards', 'Correctness'):
             for body in (None, ' '):
@@ -419,8 +440,10 @@ class VerifyReportTest(RunnerTest):
 
     def test_a_worker_ready_records_submitted_sha(self):
         self.report('ready-report.md')
+        self.report('review-state.json', '{"round": 3}')
         run = self.verify('worker', token='impl-1')
         self.assertEqual((run['submitted_sha'], run['reviewed_sha']), (WORK_SHA, None))
+        self.assertIsNone(run.get('round'))
 
     def test_worker_ready_at_base_is_rejected_even_with_a_ready_report(self):
         self.fake.fail[('git', 'rev-parse', 'HEAD')] = (0, BASE_SHA, '')
@@ -478,6 +501,25 @@ class VerifyReportTest(RunnerTest):
         self.assertRefused('differs from the reported sha', sha='x' * 40)
         self.fake.fail[('git', 'status')] = (0, ' M file', '')
         self.assertRefused('uncommitted changes')
+
+
+class CaptureUsageTest(RunnerTest):
+    def test_capture_usage_returns_the_last_usage_summary_from_each_pane(self):
+        summaries = {
+            'claude': 'Total cost: $0.0412',
+            'codex': 'Token usage: total=12,345 input=11,000 (+ 2,000 cached) output=1,345',
+            'agy': 'Gemini 3 Pro | ctx: 22% | tok: 34.7k in / 1.2k out',
+        }
+        report = 'IMPLEMENT_TASKS_REPORT task=TASK-7 token=impl-1 role=worker verdict=ready'
+        review_report = 'IMPLEMENT_TASKS_REPORT task=TASK-7 token=rev-1 role=reviewer verdict=pass'
+        hint = 'Use /clear to save 18.5k tokens'
+        for harness, summary in summaries.items():
+            with self.subTest(harness=harness):
+                self.set_run(worker_harness=harness, reviewer_harness=harness)
+                self.fake.screen['t-worker'] = '\n'.join((report, 'Tokens: 100 in / 20 out', summary, hint, report))
+                self.fake.screen['t-review'] = '\n'.join(('The report mentions cost.', 'token=rev-1', review_report))
+                self.assertEqual(self.runner().capture_usage('TASK-7'),
+                                 {'worker_usage': summary, 'reviewer_usage': 'unavailable'})
 
 
 class ShipTest(RunnerTest):
