@@ -646,24 +646,37 @@ class FinishTest(RunnerTest):
             self.runner().finish('TASK-7')
 
     def test_cleanup_retries_the_worktree_removal_until_windows_releases_the_handle(self):
-        attempts = {'n': 0}
+        attempts = {'removes': 0}
         fake = self.fake
 
         def flaky(argv, cwd=None):
             argv = [str(a) for a in argv]
-            if argv[:2] == ['git', '-C'] and argv[3:5] == ['worktree', 'remove'] and attempts['n'] < 2:
-                attempts['n'] += 1
-                return 1, '', f'worktree locked (attempt {attempts["n"]})'
+            if argv[:2] == ['git', '-C']:
+                if argv[3:5] == ['worktree', 'remove']:
+                    attempts['removes'] += 1
+                    if attempts['removes'] <= 2:
+                        return 1, '', f'worktree locked (attempt {attempts["removes"]})'
+                if argv[3:6] == ['worktree', 'list', '--porcelain'] and attempts['removes'] <= 2:
+                    return 0, f'worktree {self.worktree.as_posix()}\n', ''  # still registered
             return fake(argv, cwd)
 
         run = runner.Runner(self.base, flaky, {'interval': 0, 'idle_polls': 3, 'verify_polls': 2}, 0) \
             .finish('TASK-7')
-        self.assertEqual(attempts['n'], 2)
-        self.assertEqual(attempts['n'], 2)
+        self.assertEqual(attempts['removes'], 3)
         self.assertFalse(self.worktree.exists())
         removes = [c for c in self.fake.calls if c[:2] == ['git', '-C'] and c[3:5] == ['worktree', 'remove']]
         self.assertEqual(len(removes), 1)  # the fake only saw the attempt after Windows released the handle
         self.assertEqual((run['phase'], run.get('cleanup')), ('done', 'complete'))
+
+    def test_a_still_registered_worktree_reports_its_last_git_error_at_exhaustion(self):
+        self.fake.fail[('git', 'worktree', 'remove')] = (1, '', 'worktree locked')
+        self.fake.fail[('git', 'worktree', 'list', '--porcelain')] = \
+            (0, f'worktree {self.worktree.as_posix()}\n', '')
+        with self.assertRaisesRegex(runner.RunnerError, r'(?s)cleanup incomplete.*worktree locked'):
+            self.runner().finish('TASK-7')
+        removes = [c for c in self.fake.calls if c[:2] == ['git', '-C'] and c[3:5] == ['worktree', 'remove']]
+        self.assertEqual(len(removes), runner.CLEANUP_ATTEMPTS)
+        self.assertEqual(self.run_record()['phase'], 'done')
 
     def test_a_held_leftover_directory_reports_every_holder(self):
         self.fake.fail[('git', 'worktree', 'remove')] = (0, '', '')  # unregisters but leaves the folder
@@ -720,6 +733,12 @@ class PauseTest(RunnerTest):
         self.assertEqual(payload['space'], 's-7')
         self.assertFalse(payload['focus'])
         self.assertEqual(payload['name'], 'summary-TASK-7')
+        if os.name == 'nt':
+            self.assertEqual(payload['argv'][:4], ['powershell', '-NoLogo', '-NoExit', '-Command'])
+            self.assertIn('summary.md', payload['argv'][4])
+        else:
+            self.assertEqual(payload['argv'][:2], ['sh', '-lc'])
+            self.assertTrue(payload['argv'][2].endswith('; exec sh'))
         self.assertTrue(self.fake.has('herdr-app', 'do', 'pane.rename'))
         rename = next(c for c in self.fake.calls if 'pane.rename' in c)
         self.assertEqual(json.loads(rename[-1]), {'pane': 'p-t-sum', 'name': 'summary-TASK-7'})
@@ -728,6 +747,13 @@ class PauseTest(RunnerTest):
         self.assertEqual((run['summary_tab_id'], run['summary_terminal_id'], run['summary_pane_id']),
                          ('tab-sum', 't-sum', 'p-t-sum'))
         self.assertIn('## Awaiting Human Approval', (self.base / 'status.md').read_text(encoding='utf-8'))
+
+    def test_pause_launch_keeps_the_shell_open_on_posix(self):
+        r = self.runner()
+        r.pause('TASK-7', 'posix shell', windows=False)
+        payload = json.loads(next(c for c in self.fake.calls if 'tab.new' in c)[-1])
+        self.assertEqual(payload['argv'][:2], ['sh', '-lc'])
+        self.assertIn('exec sh', payload['argv'][2])
 
     def test_pause_redraws_a_live_summary_pane_instead_of_a_new_tab(self):
         self.set_run(summary_terminal_id='t-sum', summary_pane_id='p-t-sum', summary_tab_id='tab-sum')

@@ -578,7 +578,7 @@ class Runner:
 
     # -- pause ------------------------------------------------------------------------------------
 
-    def pause(self, task_id, reason):
+    def pause(self, task_id, reason, windows=os.name == 'nt'):
         """Park a task for the human Approval Gate: archive artifacts, open or redraw the Summary Pane,
         and record the approval fields so the task frees its concurrency slot until `approve <task-id>`."""
         run = self.load(task_id)
@@ -596,7 +596,8 @@ class Runner:
         if terminal and self.live(terminal):
             self.sh('hc', 'send', terminal, viewer)  # re-render the updated summary in the live pane
         else:
-            shell = ['powershell', '-NoLogo', '-Command', viewer] if os.name == 'nt' else ['sh', '-c', viewer]
+            # -NoExit / `exec sh` keep the shell interactive after rendering so hc send can redraw the pane.
+            shell = ['powershell', '-NoLogo', '-NoExit', '-Command', viewer] if windows else ['sh', '-lc', f'{viewer}; exec sh']
             opened = self.herdr('tab.new', {'space': space, 'name': name, 'folder': worktree.as_posix(),
                                             'argv': shell, 'focus': False})
             tab, terminal = opened.get('tab'), opened['terminal']
@@ -666,21 +667,23 @@ class Runner:
         return self.record(task_id, notes='', cleanup='complete')
 
     def remove_worktree(self, worktree):
-        """Unregister the worktree and delete its folder, retrying with a short backoff: Windows often
-        still holds the directory handle right after the terminals and space close (TASK-69, TASK-64)."""
+        """Unregister the worktree and delete its folder, retrying both with a short backoff: Windows often
+        still holds the directory handle right after the terminals and space close (TASK-69, TASK-64).
+        A worktree that stays registered keeps its last Git error; once unregistered, deletion is retried."""
+        failure = None
         for attempt in range(CLEANUP_ATTEMPTS):
             try:
                 self.git('worktree', 'remove', str(worktree))
+                failure = None
             except RunnerError as error:
-                registered = worktree.as_posix().casefold() in self.git('worktree', 'list', '--porcelain') \
-                    .replace('\\', '/').casefold()
-                if registered:
-                    return [str(error)]
-            if not worktree.exists():
-                return []
+                failure = error
+            registered = worktree.as_posix().casefold() in self.git('worktree', 'list', '--porcelain') \
+                .replace('\\', '/').casefold()
+            if not registered:
+                return self.remove_leftover(worktree) if worktree.exists() else []
             if attempt < CLEANUP_ATTEMPTS - 1:
                 time.sleep(CLEANUP_BACKOFF)
-        return self.remove_leftover(worktree)
+        return [str(failure)]
 
     def remove_leftover(self, worktree):
         """Delete an unregistered leftover checkout; stop Unity processes bound to it, report every other holder."""
