@@ -3,9 +3,11 @@ id: TASK-35
 title: >-
   implement-tasks: clarify pr-mode CI timing in reviewer.md and recognize agy
   composer prompt in deliver.py
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - worker-task-35
 created_date: '2026-12-02T14:25:16Z'
+updated_date: '2026-12-02T14:35:21Z'
 labels: []
 dependencies: []
 priority: medium
