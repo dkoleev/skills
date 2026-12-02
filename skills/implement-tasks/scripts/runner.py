@@ -516,6 +516,11 @@ class Runner:
 
     # -- finish -----------------------------------------------------------------------------------
 
+    # Windows keeps the last worktree-directory handle for a few seconds after hc kill / space.close
+    # (TASK-69, TASK-64); five attempts 1.5s apart (~7.5s) cover it before reporting cleanup incomplete.
+    CLEANUP_ATTEMPTS = 5
+    CLEANUP_BACKOFF = 1.5
+
     def finish(self, task_id, verify=(), keep=False, check_ac=(), final_summary=None):
         run = self.load(task_id)
         target = self.target_sha(run)
@@ -572,6 +577,38 @@ class Runner:
             return self.record(task_id, notes='merged; workspace kept open on request')
         return self.cleanup(task_id)
 
+    # -- pause ------------------------------------------------------------------------------------
+
+    def pause(self, task_id, reason, windows=os.name == 'nt'):
+        """Park a task for the human Approval Gate: archive artifacts, open or redraw the Summary Pane,
+        and record the approval fields so the task frees its concurrency slot until `approve <task-id>`."""
+        run = self.load(task_id)
+        worktree = Path(run['worktree_path'])
+        space = run.get('space_id')
+        if not space:
+            raise RunnerError(f'{task_id}: space_id is unset; dispatch the task first')
+        summary = self.base / task_id / 'summary.md'
+        if not summary.exists():
+            raise RunnerError(f'write {summary} before pause')
+        archived = self.archive(task_id, worktree)
+        name = f'summary-{task_id}'
+        viewer = run_state.viewer_command(summary)
+        terminal, tab = run.get('summary_terminal_id'), run.get('summary_tab_id')
+        if terminal and self.live(terminal):
+            self.sh('hc', 'send', terminal, viewer)  # re-render the updated summary in the live pane
+        else:
+            # -NoExit / `exec sh` keep the shell interactive after rendering so hc send can redraw the pane.
+            shell = ['powershell', '-NoLogo', '-NoExit', '-Command', viewer] if windows else ['sh', '-lc', f'{viewer}; exec sh']
+            opened = self.herdr('tab.new', {'space': space, 'name': name, 'folder': worktree.as_posix(),
+                                            'argv': shell, 'focus': False})
+            tab, terminal = opened.get('tab'), opened['terminal']
+            pane = self.pane_of(terminal)
+            self.herdr('pane.rename', {'pane': pane, 'name': name})
+        pane = run.get('summary_pane_id') if terminal == run.get('summary_terminal_id') else self.pane_of(terminal)
+        return self.record(task_id, phase='awaiting_approval', approval_gate='human', approval_reason=reason,
+                           summary_tab_id=tab, summary_terminal_id=terminal, summary_pane_id=pane,
+                           archived_files=archived, notes=f'awaiting approval: {reason}')
+
     def archive(self, task_id, worktree):
         source = worktree / '.implement-tasks' / task_id
         dest = self.base / task_id / 'artifacts'
@@ -620,14 +657,7 @@ class Runner:
             except RunnerError as error:
                 if 'no space' not in str(error).casefold():
                     problems.append(str(error))  # already gone (no space) counts as closed
-        try:
-            self.git('worktree', 'remove', str(worktree))
-        except RunnerError as error:
-            if worktree.as_posix().casefold() in self.git('worktree', 'list', '--porcelain').replace('\\', '/') \
-                    .casefold():
-                problems.append(str(error))
-        if worktree.exists():
-            problems += self.remove_leftover(worktree)
+        problems += self.remove_worktree(worktree)
         try:
             self.git('branch', '-d', run['task_branch'])
         except RunnerError as error:
@@ -637,6 +667,32 @@ class Runner:
             raise RunnerError(f'{task_id} merged and Done, cleanup incomplete:\n- ' + '\n- '.join(problems))
         return self.record(task_id, notes='', cleanup='complete')
 
+    def registered(self, worktree):
+        """Whether `git worktree list --porcelain -z` still lists this exact worktree path. NUL-delimited
+        fields are compared whole, so sibling worktrees whose task IDs share a prefix (TASK-33 vs
+        TASK-330) never match."""
+        out = self.git('worktree', 'list', '--porcelain', '-z')
+        return any(field.startswith('worktree ') and Path(field[9:]).as_posix().casefold()
+                   == worktree.as_posix().casefold() for field in out.split('\0') if field)
+
+    def remove_worktree(self, worktree):
+        """Unregister the worktree and delete its folder, retrying both with a short backoff: Windows often
+        still holds the directory handle right after the terminals and space close (TASK-69, TASK-64).
+        A worktree that stays registered keeps its last Git error; once unregistered, deletion is retried."""
+        failure = None
+        for attempt in range(self.CLEANUP_ATTEMPTS):
+            try:
+                self.git('worktree', 'remove', str(worktree))
+                return self.remove_leftover(worktree) if worktree.exists() else []
+            except RunnerError as error:
+                failure = error
+            if self.registered(worktree):
+                if attempt < self.CLEANUP_ATTEMPTS - 1:
+                    time.sleep(self.CLEANUP_BACKOFF)
+                continue
+            return self.remove_leftover(worktree) if worktree.exists() else []
+        return [str(failure)]
+
     def remove_leftover(self, worktree):
         """Delete an unregistered leftover checkout; stop Unity processes bound to it, report every other holder."""
         for proc in self.holders(worktree):
@@ -644,9 +700,12 @@ class Runner:
                 kill = ['taskkill', '/PID', str(proc['pid']), '/T', '/F'] if os.name == 'nt' \
                     else ['kill', str(proc['pid'])]
                 self.run(kill, str(self.repo))
-        shutil.rmtree(worktree, ignore_errors=True)
-        if not worktree.exists():
-            return []
+        for attempt in range(self.CLEANUP_ATTEMPTS):
+            shutil.rmtree(worktree, ignore_errors=True)
+            if not worktree.exists():
+                return []
+            if attempt < self.CLEANUP_ATTEMPTS - 1:
+                time.sleep(self.CLEANUP_BACKOFF)
         holders = self.holders(worktree)
         found = ', '.join(f"{p['name']} (pid {p['pid']}: {p['detail']})" for p in holders)
         return [f'{worktree} still exists and could not be deleted; holding processes: '
@@ -726,6 +785,9 @@ def main(argv=None, run=command):
     finish.add_argument('--final-summary', help='final summary written to the card with Done')
     finish.add_argument('verify', nargs=argparse.REMAINDER,
                         help='local mode: `-- <command>` combined verification run before the merge commit')
+    pause = commands.add_parser('pause', help='archive artifacts, open the Summary Pane, and wait for approve')
+    pause.add_argument('task_id')
+    pause.add_argument('--reason', required=True, help='why the task needs human approval')
     args = parser.parse_args(argv)
 
     try:
@@ -758,6 +820,8 @@ def main(argv=None, run=command):
             result = runner.verify_report(args.task_id, args.role, args.sha, args.token, args.verdict)
         elif args.command == 'ship':
             result = runner.ship(args.task_id, args.watch_only, args.timeout)
+        elif args.command == 'pause':
+            result = runner.pause(args.task_id, args.reason)
         else:
             verify = args.verify[1:] if args.verify[:1] == ['--'] else args.verify
             result = runner.finish(args.task_id, verify, args.keep, args.check_ac, args.final_summary)
