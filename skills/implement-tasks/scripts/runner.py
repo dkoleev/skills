@@ -457,29 +457,62 @@ class Runner:
             return self.pr_conflict(task_id, run, pr)
         return self.record(task_id, ci_status=status, notes=f'CI {status}; next: Approval Gate')
 
-    # CheckRun conclusions/states that count as a CI failure, and the pending signals that mean "keep watching".
-    FAILING_CONCLUSIONS = frozenset({'FAILURE', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'STALE'})
+    # CheckRun conclusions that count as a CI failure in gh pr checks' fail bucket (CANCELLED is its own bucket,
+    # STALE/SKIPPED/NEUTRAL are not failures), and the pending signals that mean "keep watching".
+    FAILING_CONCLUSIONS = frozenset({'FAILURE', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE'})
     FAILING_STATUS_STATES = frozenset({'FAILURE', 'ERROR'})
     PENDING_CHECK_STATUSES = frozenset({'QUEUED', 'IN_PROGRESS', 'PENDING'})
     PENDING_STATUS_STATES = frozenset({'EXPECTED', 'PENDING'})
 
+    ROLLUP_QUERY = ('query($o:String!,$n:String!,$num:Int!){repository(owner:$o,name:$n){pullRequest(number:$num){'
+                    'headRefOid statusCheckRollup(first:100){nodes{__typename '
+                    '... on CheckRun{name status conclusion attempt} '
+                    '... on StatusContext{context state}}}}}}')
+
     @classmethod
     def classify_checks(cls, rollup):
-        """(failing, pending) from a statusCheckRollup, which mixes CheckRun and StatusContext entries:
-        CheckRun uses status/conclusion, external StatusContext uses state."""
-        failing = [c for c in rollup if c.get('conclusion') in cls.FAILING_CONCLUSIONS
+        """(failing, pending) from a statusCheckRollup snapshot, which mixes CheckRun and StatusContext entries.
+        Like `gh pr checks`, only the latest attempt of each check is judged: reruns are keyed by
+        check name and superseded by startedAt, and external StatusContext entries are keyed by context."""
+        latest = {}
+        for check in rollup:
+            if check.get('__typename') == 'StatusContext':
+                key = ('status', check.get('context'))
+            else:  # CheckRun: keep the most recently started attempt for this name/workflow
+                key = ('check', check.get('name'))
+                if key in latest and (latest[key].get('startedAt') or '') > (check.get('startedAt') or ''):
+                    continue
+            latest[key] = check
+        checks = list(latest.values())
+        failing = [c for c in checks if c.get('conclusion') in cls.FAILING_CONCLUSIONS
                    or (c.get('__typename') == 'StatusContext' and c.get('state') in cls.FAILING_STATUS_STATES)]
-        pending = [c for c in rollup if c.get('status') in cls.PENDING_CHECK_STATUSES
+        pending = [c for c in checks if c.get('status') in cls.PENDING_CHECK_STATUSES
                    or (c.get('__typename') == 'StatusContext' and c.get('state') in cls.PENDING_STATUS_STATES)]
         return failing, pending
 
+    ROLLUP_QUERY = ('query($o:String!,$n:String!,$num:Int!){repository(owner:$o,name:$n){pullRequest(number:$num){'
+                    'commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100){pageInfo{hasNextPage} '
+                    'nodes{__typename ... on CheckRun{name status conclusion startedAt} '
+                    '... on StatusContext{context state}}}}}}}}}}')
+
     def pr_rollup(self, url):
-        """(head, rollup, failing, pending) from one statusCheckRollup read: failing conclusions vs
-        QUEUED/IN_PROGRESS runs, plus the head SHA so verdicts always apply to the verified commit."""
-        pr = json.loads(self.sh('gh', 'pr', 'view', url, '--json', 'headRefOid,statusCheckRollup'))
-        rollup = pr['statusCheckRollup']
+        """(head, rollup, failing, pending) from one SHA-consistent GraphQL snapshot of the PR's tip commit.
+        gh pr view's preload paginates check contexts across separate per-commit queries, so a push
+        mid-pagination can return pages from different heads under one headRefOid; querying the tip commit's
+        statusCheckRollup keeps head and checks on one snapshot, and the commit OID is still compared to the
+        verified target before any verdict."""
+        match = re.search(r'(?i)/([^/]+)/([^/]+)/(?:pull/)?(\d+)/?$', url)
+        owner, name, number = match.group(1), match.group(2), match.group(3)
+        data = json.loads(self.sh('gh', 'api', 'graphql', '-f', f'query={self.ROLLUP_QUERY}',
+                                  '-f', f'o={owner}', '-f', f'n={name}', '-F', f'num={number}'))
+        commit = data['data']['repository']['pullRequest']['commits']['nodes'][0]['commit']
+        contexts = commit['statusCheckRollup']['contexts']
+        if contexts['pageInfo']['hasNextPage']:  # a truncated snapshot can hide failures; never judge it
+            raise RunnerError(f'statusCheckRollup for {url} has more than 100 contexts; re-run ship --watch-only '
+                              'once the check count shrinks or filter the required checks')
+        rollup = contexts['nodes']
         failing, pending = self.classify_checks(rollup)
-        return pr['headRefOid'], rollup, failing, pending
+        return commit['oid'], rollup, failing, pending
 
     def watch_ci(self, url, target, timeout):
         """Watch PR checks to a verdict. `gh pr checks --watch` can exit non-zero while checks are still running,
