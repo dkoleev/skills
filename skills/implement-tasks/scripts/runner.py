@@ -457,29 +457,30 @@ class Runner:
             return self.pr_conflict(task_id, run, pr)
         return self.record(task_id, ci_status=status, notes=f'CI {status}; next: Approval Gate')
 
-    # CheckRun conclusions that count as a CI failure in gh pr checks' fail bucket (CANCELLED is its own bucket,
-    # STALE/SKIPPED/NEUTRAL are not failures), and the pending signals that mean "keep watching".
-    FAILING_CONCLUSIONS = frozenset({'FAILURE', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE'})
+    # Bucketing mirrors gh pr checks' aggregateChecks: fail = FAILURE/TIMED_OUT/ACTION_REQUIRED conclusions
+    # (CANCELLED has its own bucket; SKIPPED/NEUTRAL/STALE/STARTUP_FAILURE are not failures); anything not
+    # completed is pending. StatusContext states map to the same fail/pending buckets.
+    FAILING_CONCLUSIONS = frozenset({'FAILURE', 'TIMED_OUT', 'ACTION_REQUIRED'})
     FAILING_STATUS_STATES = frozenset({'FAILURE', 'ERROR'})
-    PENDING_CHECK_STATUSES = frozenset({'QUEUED', 'IN_PROGRESS', 'PENDING'})
+    PENDING_CHECK_STATUSES = frozenset({'QUEUED', 'IN_PROGRESS', 'PENDING', 'EXPECTED', 'REQUESTED', 'WAITING'})
+    PENDING_CHECK_CONCLUSIONS = frozenset({'STALE', 'STARTUP_FAILURE'})
     PENDING_STATUS_STATES = frozenset({'EXPECTED', 'PENDING'})
-
-    ROLLUP_QUERY = ('query($o:String!,$n:String!,$num:Int!){repository(owner:$o,name:$n){pullRequest(number:$num){'
-                    'headRefOid statusCheckRollup(first:100){nodes{__typename '
-                    '... on CheckRun{name status conclusion attempt} '
-                    '... on StatusContext{context state}}}}}}')
 
     @classmethod
     def classify_checks(cls, rollup):
         """(failing, pending) from a statusCheckRollup snapshot, which mixes CheckRun and StatusContext entries.
-        Like `gh pr checks`, only the latest attempt of each check is judged: reruns are keyed by
-        check name and superseded by startedAt, and external StatusContext entries are keyed by context."""
+        Mirrors gh pr checks' eliminateDuplicates: reruns are keyed by name/workflow/app and superseded by
+        startedAt, so same-named jobs from different workflows stay distinct; external StatusContext entries
+        are keyed by context."""
         latest = {}
         for check in rollup:
             if check.get('__typename') == 'StatusContext':
                 key = ('status', check.get('context'))
-            else:  # CheckRun: keep the most recently started attempt for this name/workflow
-                key = ('check', check.get('name'))
+            else:  # CheckRun: keep the most recently started attempt of this name/workflow/app combination
+                suite = check.get('checkSuite') or {}
+                run = suite.get('workflowRun') or {}
+                key = ('check', check.get('name'), (run.get('workflow') or {}).get('name'),
+                       (suite.get('app') or {}).get('slug'))
                 if key in latest and (latest[key].get('startedAt') or '') > (check.get('startedAt') or ''):
                     continue
             latest[key] = check
@@ -487,12 +488,14 @@ class Runner:
         failing = [c for c in checks if c.get('conclusion') in cls.FAILING_CONCLUSIONS
                    or (c.get('__typename') == 'StatusContext' and c.get('state') in cls.FAILING_STATUS_STATES)]
         pending = [c for c in checks if c.get('status') in cls.PENDING_CHECK_STATUSES
+                   or c.get('conclusion') in cls.PENDING_CHECK_CONCLUSIONS
                    or (c.get('__typename') == 'StatusContext' and c.get('state') in cls.PENDING_STATUS_STATES)]
         return failing, pending
 
     ROLLUP_QUERY = ('query($o:String!,$n:String!,$num:Int!){repository(owner:$o,name:$n){pullRequest(number:$num){'
                     'commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100){pageInfo{hasNextPage} '
-                    'nodes{__typename ... on CheckRun{name status conclusion startedAt} '
+                    'nodes{__typename ... on CheckRun{name status conclusion startedAt '
+                    'checkSuite{app{slug} workflowRun{workflow{name}}}} '
                     '... on StatusContext{context state}}}}}}}}}}')
 
     def pr_rollup(self, url):
@@ -506,7 +509,8 @@ class Runner:
         data = json.loads(self.sh('gh', 'api', 'graphql', '-f', f'query={self.ROLLUP_QUERY}',
                                   '-f', f'o={owner}', '-f', f'n={name}', '-F', f'num={number}'))
         commit = data['data']['repository']['pullRequest']['commits']['nodes'][0]['commit']
-        contexts = commit['statusCheckRollup']['contexts']
+        # Commit.statusCheckRollup is null before GitHub registers any checks (fresh PRs, zero-check repos).
+        contexts = (commit['statusCheckRollup'] or {'contexts': {'pageInfo': {'hasNextPage': False}, 'nodes': []}})['contexts']
         if contexts['pageInfo']['hasNextPage']:  # a truncated snapshot can hide failures; never judge it
             raise RunnerError(f'statusCheckRollup for {url} has more than 100 contexts; re-run ship --watch-only '
                               'once the check count shrinks or filter the required checks')

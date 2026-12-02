@@ -142,13 +142,17 @@ class Fake:
             return 0, 'owner/repo', ''
         if words[:2] == ['api', 'graphql']:
             rollup = self.rollup
-            if rollup and isinstance(rollup[0], list):  # scripted polls; the last one is sticky
+            if rollup and (isinstance(rollup[0], list) or rollup[0] is None):  # scripted polls; last is sticky
                 if len(rollup) > 1:
                     self.rollup = rollup[1:]
                 rollup = rollup[0]
+            if rollup is None:
+                rollup_block = None  # Commit.statusCheckRollup is null before GitHub registers checks
+            else:
+                rollup_block = {'contexts': {'pageInfo': {'hasNextPage': False}, 'nodes': rollup}}
             return 0, json.dumps({'data': {'repository': {'pullRequest': {'commits': {'nodes': [{'commit': {
                 'oid': self.current_head(advance=True),
-                'statusCheckRollup': {'contexts': {'pageInfo': {'hasNextPage': False}, 'nodes': rollup}},
+                'statusCheckRollup': rollup_block,
             }}]}}}}}), ''
         if words[:2] == ['pr', 'view']:
             state = self.merge_state
@@ -619,6 +623,39 @@ class ShipTest(RunnerTest):
         self.assertTrue(self.fake.has('gh', 'api', 'graphql'))
         self.assertFalse(self.fake.has('gh', 'pr', 'view', 'https://gh/pr/9', '--json',
                                        'headRefOid,statusCheckRollup'))
+
+    def test_a_null_rollup_on_a_fresh_head_enters_the_no_checks_grace_window(self):
+        self.fake.ci = [(1, '', 'no checks reported on the tasks/task-7 branch'), (0, 'All checks passed', '')]
+        self.fake.rollup = [None, [{'__typename': 'CheckRun', 'name': 'Tests', 'startedAt': '2026-12-02T10:00:00Z',
+                                    'status': 'COMPLETED', 'conclusion': 'SUCCESS'}]]
+        self.assertEqual(self.runner().ship('TASK-7', watch_only=True)['ci_status'], 'pass')
+
+    def test_a_persistent_null_rollup_records_no_checks(self):
+        self.fake.ci = (1, '', 'no checks reported on the tasks/task-7 branch')
+        self.fake.rollup = None
+        self.assertEqual(self.runner().ship('TASK-7', watch_only=True)['ci_status'], 'no-checks')
+
+    def test_identically_named_checks_in_different_workflows_stay_distinct(self):
+        self.fake.ci = (1, '', 'some internal error')
+        self.fake.rollup = [[{'__typename': 'CheckRun', 'name': 'test', 'startedAt': '2026-12-02T10:00:00Z',
+                              'status': 'COMPLETED', 'conclusion': 'FAILURE',
+                              'checkSuite': {'app': {'slug': 'github-actions'},
+                                             'workflowRun': {'workflow': {'name': 'CI'}}}},
+                             {'__typename': 'CheckRun', 'name': 'test', 'startedAt': '2026-12-02T11:00:00Z',
+                              'status': 'COMPLETED', 'conclusion': 'SUCCESS',
+                              'checkSuite': {'app': {'slug': 'github-actions'},
+                                             'workflowRun': {'workflow': {'name': 'Release'}}}}],
+                            [{'__typename': 'CheckRun', 'name': 'test', 'startedAt': '2026-12-02T11:30:00Z',
+                              'status': 'COMPLETED', 'conclusion': 'SUCCESS',
+                              'checkSuite': {'app': {'slug': 'github-actions'},
+                                             'workflowRun': {'workflow': {'name': 'CI'}}}},
+                             {'__typename': 'CheckRun', 'name': 'test', 'startedAt': '2026-12-02T11:00:00Z',
+                              'status': 'COMPLETED', 'conclusion': 'SUCCESS',
+                              'checkSuite': {'app': {'slug': 'github-actions'},
+                                             'workflowRun': {'workflow': {'name': 'Release'}}}}]]
+        with self.assertRaisesRegex(runner.RunnerError, 'CI failed'):
+            self.runner().ship('TASK-7', watch_only=True, timeout=30)
+        self.assertEqual(self.run_record()['ci_status'], 'fail')
 
     def test_a_pr_head_other_than_the_verified_sha_is_refused(self):
         self.fake.pr_head = 'x' * 40
