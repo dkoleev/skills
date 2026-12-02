@@ -89,6 +89,13 @@ class RenderTest(unittest.TestCase):
         text = render_prompt.render('worker', self.values(backend='tui'))
         self.assertIn('`herdr agent prompt`', text)
 
+    def test_reviewer_explains_pr_ci_timing_and_approval(self):
+        text = render_prompt.render('reviewer', self.values(delivery_mode='pr'))
+        self.assertIn('In `pr` delivery mode, PR CI checks run after review passes.', text)
+        self.assertIn('The Runner blocks merge on red CI.', text)
+        self.assertIn('Exclude pending post-review PR checks from verification gaps '
+                      'and from the reasons for `approval=human`.', text)
+
     def test_missing_placeholder_value_fails_and_names_it(self):
         values = self.values()
         del values['review_token']
