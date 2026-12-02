@@ -120,26 +120,35 @@ class Fake:
             return json.dumps({'pane': 'p-new', 'terminal': 't-review'})
         return '{}'
 
+    def current_head(self, advance=False):
+        head = self.pr_head
+        if isinstance(head, list):  # scripted polls; the last one is sticky
+            head = head[0]
+            if advance and len(self.pr_head) > 1:
+                self.pr_head = self.pr_head[1:]
+        return head
+
     def gh(self, words):
         if words[:2] == ['pr', 'list']:
-            return 0, json.dumps([{'url': 'https://gh/pr/9', 'number': 9, 'headRefOid': self.pr_head}]), ''
+            return 0, json.dumps([{'url': 'https://gh/pr/9', 'number': 9, 'headRefOid': self.current_head()}]), ''
         if words[:2] == ['pr', 'checks']:
             return self.ci
         if words[:2] == ['pr', 'view']:
-            if words[-1] == 'statusCheckRollup':
+            if 'statusCheckRollup' in words[-1]:
                 rollup = self.rollup
                 if rollup and isinstance(rollup[0], list):  # scripted polls; the last one is sticky
                     if len(rollup) > 1:
                         self.rollup = rollup[1:]
                     rollup = rollup[0]
-                return 0, json.dumps({'statusCheckRollup': rollup}), ''
+                return 0, json.dumps({'headRefOid': self.current_head(advance=True),
+                                      'statusCheckRollup': rollup}), ''
             state = self.merge_state
             if isinstance(state, list) and len(state) > 1:  # scripted polls; the last one is sticky
                 self.merge_state, state = state[1:], state[0]
             elif isinstance(state, list):
                 state, self.merge_state = state[0], state[0]
-            return 0, json.dumps({'state': 'OPEN', 'headRefOid': WORK_SHA, 'mergeCommit': {'oid': MERGE_SHA},
-                                  'mergeStateStatus': state}), ''
+            return 0, json.dumps({'state': 'OPEN', 'headRefOid': self.current_head(advance=True),
+                                  'mergeCommit': {'oid': MERGE_SHA}, 'mergeStateStatus': state}), ''
         if words[:2] == ['run', 'list']:
             return 0, json.dumps([{'databaseId': 41, 'conclusion': 'failure', 'headSha': WORK_SHA}]), ''
         if words[:2] == ['run', 'view']:
@@ -521,6 +530,26 @@ class ShipTest(RunnerTest):
         with self.assertRaisesRegex(runner.RunnerError, 'still QUEUED/IN_PROGRESS'):
             self.runner().ship('TASK-7', watch_only=True, timeout=0)
         self.assertNotIn('fail', self.run_record()['ci_status'])
+
+    def test_a_push_after_wait_for_pr_stops_the_watch_before_any_verdict(self):
+        self.fake.pr_head = [WORK_SHA, 'x' * 40]
+        self.fake.rollup = [[{'status': 'IN_PROGRESS', 'conclusion': None}],
+                            [{'status': 'COMPLETED', 'conclusion': 'FAILURE'}]]
+        with self.assertRaisesRegex(runner.RunnerError, 'does not match the verified commit'):
+            self.runner().ship('TASK-7', watch_only=True)
+        self.assertFalse((self.worktree / '.implement-tasks/TASK-7/ci-failure.md').exists())
+        self.assertEqual(self.run_record()['ci_status'], 'running')
+
+    def test_an_inconclusive_watch_error_with_no_checks_never_records_pass(self):
+        self.fake.ci = (1, '', 'gh: an api error occurred')
+        with self.assertRaisesRegex(runner.RunnerError, 'no conclusive checks'):
+            self.runner().ship('TASK-7', watch_only=True, timeout=0)
+        self.assertEqual(self.run_record()['ci_status'], 'running')
+
+    def test_an_inconclusive_watch_error_retries_within_the_deadline_then_passes(self):
+        self.fake.ci = (1, '', 'gh: an api error occurred')
+        self.fake.rollup = [[], [{'status': 'COMPLETED', 'conclusion': 'SUCCESS'}]]
+        self.assertEqual(self.runner().ship('TASK-7', watch_only=True)['ci_status'], 'pass')
 
     def test_a_pr_head_other_than_the_verified_sha_is_refused(self):
         self.fake.pr_head = 'x' * 40
