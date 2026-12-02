@@ -25,10 +25,6 @@ import run_state
 
 SCRIPTS = Path(__file__).resolve().parent
 READY_CI = ('pass', 'no-checks')
-# Windows keeps the last worktree-directory handle for a few seconds after hc kill / space.close
-# (TASK-69, TASK-64); five attempts 1.5s apart (~6s) cover it before reporting cleanup incomplete.
-CLEANUP_ATTEMPTS = 5
-CLEANUP_BACKOFF = 1.5
 USAGE = re.compile(r'tokens?|\$\d|cost', re.I)
 NOOP_EVIDENCE = re.compile(r'- (#\d+|Task) `(file|commit):([^`]+)` \S.*')
 COMMIT_ID = re.compile(r'[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?')
@@ -520,6 +516,11 @@ class Runner:
 
     # -- finish -----------------------------------------------------------------------------------
 
+    # Windows keeps the last worktree-directory handle for a few seconds after hc kill / space.close
+    # (TASK-69, TASK-64); five attempts 1.5s apart (~7.5s) cover it before reporting cleanup incomplete.
+    CLEANUP_ATTEMPTS = 5
+    CLEANUP_BACKOFF = 1.5
+
     def finish(self, task_id, verify=(), keep=False, check_ac=(), final_summary=None):
         run = self.load(task_id)
         target = self.target_sha(run)
@@ -666,23 +667,30 @@ class Runner:
             raise RunnerError(f'{task_id} merged and Done, cleanup incomplete:\n- ' + '\n- '.join(problems))
         return self.record(task_id, notes='', cleanup='complete')
 
+    def registered(self, worktree):
+        """Whether `git worktree list --porcelain -z` still lists this exact worktree path. NUL-delimited
+        fields are compared whole, so sibling worktrees whose task IDs share a prefix (TASK-33 vs
+        TASK-330) never match."""
+        out = self.git('worktree', 'list', '--porcelain', '-z')
+        return any(field.startswith('worktree ') and Path(field[9:]).as_posix().casefold()
+                   == worktree.as_posix().casefold() for field in out.split('\0') if field)
+
     def remove_worktree(self, worktree):
         """Unregister the worktree and delete its folder, retrying both with a short backoff: Windows often
         still holds the directory handle right after the terminals and space close (TASK-69, TASK-64).
         A worktree that stays registered keeps its last Git error; once unregistered, deletion is retried."""
         failure = None
-        for attempt in range(CLEANUP_ATTEMPTS):
+        for attempt in range(self.CLEANUP_ATTEMPTS):
             try:
                 self.git('worktree', 'remove', str(worktree))
-                failure = None
+                return self.remove_leftover(worktree) if worktree.exists() else []
             except RunnerError as error:
                 failure = error
-            registered = worktree.as_posix().casefold() in self.git('worktree', 'list', '--porcelain') \
-                .replace('\\', '/').casefold()
-            if not registered:
-                return self.remove_leftover(worktree) if worktree.exists() else []
-            if attempt < CLEANUP_ATTEMPTS - 1:
-                time.sleep(CLEANUP_BACKOFF)
+            if self.registered(worktree):
+                if attempt < self.CLEANUP_ATTEMPTS - 1:
+                    time.sleep(self.CLEANUP_BACKOFF)
+                continue
+            return self.remove_leftover(worktree) if worktree.exists() else []
         return [str(failure)]
 
     def remove_leftover(self, worktree):
@@ -692,12 +700,12 @@ class Runner:
                 kill = ['taskkill', '/PID', str(proc['pid']), '/T', '/F'] if os.name == 'nt' \
                     else ['kill', str(proc['pid'])]
                 self.run(kill, str(self.repo))
-        for attempt in range(CLEANUP_ATTEMPTS):
+        for attempt in range(self.CLEANUP_ATTEMPTS):
             shutil.rmtree(worktree, ignore_errors=True)
             if not worktree.exists():
                 return []
-            if attempt < CLEANUP_ATTEMPTS - 1:
-                time.sleep(CLEANUP_BACKOFF)
+            if attempt < self.CLEANUP_ATTEMPTS - 1:
+                time.sleep(self.CLEANUP_BACKOFF)
         holders = self.holders(worktree)
         found = ', '.join(f"{p['name']} (pid {p['pid']}: {p['detail']})" for p in holders)
         return [f'{worktree} still exists and could not be deleted; holding processes: '

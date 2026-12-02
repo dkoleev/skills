@@ -675,8 +675,28 @@ class FinishTest(RunnerTest):
         with self.assertRaisesRegex(runner.RunnerError, r'(?s)cleanup incomplete.*worktree locked'):
             self.runner().finish('TASK-7')
         removes = [c for c in self.fake.calls if c[:2] == ['git', '-C'] and c[3:5] == ['worktree', 'remove']]
-        self.assertEqual(len(removes), runner.CLEANUP_ATTEMPTS)
+        self.assertEqual(len(removes), runner.Runner.CLEANUP_ATTEMPTS)
         self.assertEqual(self.run_record()['phase'], 'done')
+
+    def test_a_successfully_removed_worktree_is_not_confused_with_a_shared_prefix_sibling(self):
+        self.fake.fail[('git', 'worktree', 'list', '--porcelain', '-z')] = \
+            (0, f'worktree {self.worktree}0\0branch refs/heads/tasks/task-330\0\0', '')  # TASK-330 stays
+        self.fake.fail[('git', 'worktree', 'remove')] = (1, '', 'worktree locked once')
+        flaky = self.fake
+        calls = {'n': 0}
+
+        def wrapper(argv, cwd=None):
+            argv = [str(a) for a in argv]
+            if argv[:2] == ['git', '-C'] and argv[3:5] == ['worktree', 'remove']:
+                calls['n'] += 1
+                if calls['n'] == 1:
+                    return 1, '', 'worktree locked once'
+            return flaky(argv, cwd)
+
+        run = runner.Runner(self.base, wrapper, {'interval': 0, 'idle_polls': 3, 'verify_polls': 2}, 0) \
+            .finish('TASK-7')
+        self.assertEqual(calls['n'], 1)  # the sibling's registration never masked TASK-7's removal
+        self.assertEqual((run['phase'], run.get('cleanup')), ('done', 'complete'))
 
     def test_a_held_leftover_directory_reports_every_holder(self):
         self.fake.fail[('git', 'worktree', 'remove')] = (0, '', '')  # unregisters but leaves the folder
