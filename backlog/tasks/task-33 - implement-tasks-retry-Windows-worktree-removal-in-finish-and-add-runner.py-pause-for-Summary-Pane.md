@@ -3,9 +3,11 @@ id: TASK-33
 title: >-
   implement-tasks: retry Windows worktree removal in finish and add runner.py
   pause for Summary Pane
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - worker-task-33
 created_date: '2026-12-02T14:25:04Z'
+updated_date: '2026-12-02T14:36:17Z'
 labels: []
 dependencies: []
 priority: medium
