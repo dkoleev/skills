@@ -25,7 +25,13 @@ import run_state
 
 SCRIPTS = Path(__file__).resolve().parent
 READY_CI = ('pass', 'no-checks')
-USAGE = re.compile(r'tokens?|\$\d|cost', re.I)
+USAGE = re.compile(
+    r'\b(?:tokens?(?:\s+(?:usage|used))?|tok)\s*:\s*(?:total=\s*)?\d'
+    r'|\b\d[\d,.]*[kmb]?\s+tokens?\b'
+    r'|\bcost\s*:\s*\$\s*\d',
+    re.I,
+)
+USAGE_NOISE = re.compile(r'\bIMPLEMENT_TASKS_REPORT\b|\btoken\s*=|/clear\b', re.I)
 NOOP_EVIDENCE = re.compile(r'- (#\d+|Task) `(file|commit):([^`]+)` \S.*')
 COMMIT_ID = re.compile(r'[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?')
 
@@ -199,7 +205,8 @@ class Runner:
                 text = delivery.read_screen(self.run, run[key], 300)
             except delivery.DeliveryFailure:
                 text = ''
-            hits = [line.strip() for line in text.splitlines() if USAGE.search(line)]
+            hits = [line.strip() for line in text.splitlines()
+                    if not USAGE_NOISE.search(line) and USAGE.search(line)]
             found[f'{prefix}_usage'] = hits[-1] if hits else 'unavailable'
         return found
 
@@ -382,14 +389,26 @@ class Runner:
             raise RunnerError(f'{task_id}: {report} is missing from {path.parent}')
         if noop:
             return self.verify_noop(task_id, head, worktree, path)
+        changes = {'phase': 'implementing', 'notes': 'ready; next: Review Gate'} if run.get('phase') == 'noop' else {}
         if role == 'reviewer':
             self.verify_review_report(task_id, path)
-        if role == 'worker' and not self.git('rev-list', '-n', '1', f"{run['base_sha']}..{head}", cwd=worktree):
+            review_round = self.read_review_round(path.with_name('review-state.json'))
+            if review_round is not None:
+                changes['round'] = review_round
+        elif not self.git('rev-list', '-n', '1', f"{run['base_sha']}..{head}", cwd=worktree):
             raise RunnerError(f'{task_id}: no new commit for ready; report noop with evidence if already satisfied')
         stat = self.git('diff', '--stat', f"{run['base_sha']}...{sha}", cwd=worktree)
         print(stat)
-        changes = {'phase': 'implementing', 'notes': 'ready; next: Review Gate'} if run.get('phase') == 'noop' else {}
         return self.record(task_id, **{field: sha}, **changes)
+
+    @staticmethod
+    def read_review_round(path):
+        try:
+            state = json.loads(path.read_text(encoding='utf-8-sig'))
+        except (OSError, ValueError):
+            return None
+        review_round = state.get('round') if isinstance(state, dict) else None
+        return review_round if type(review_round) is int and review_round >= 0 else None
 
     def verify_review_report(self, task_id, path):
         try:
