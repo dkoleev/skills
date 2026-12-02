@@ -33,6 +33,7 @@ class Fake:
     def __init__(self, test):
         self.test, self.calls, self.fail, self.sends = test, [], {}, 0
         self.ci = (0, 'All checks passed', '')
+        self.rollup = []
         self.pr_head = WORK_SHA
         self.merge_state = 'CLEAN'
         self.startup_polls = {}
@@ -124,19 +125,48 @@ class Fake:
             return json.dumps({'space': 's-7', 'tab': 'tab-sum', 'terminal': 't-sum'})
         return '{}'
 
+    def current_head(self, advance=False):
+        head = self.pr_head
+        if isinstance(head, list):  # scripted polls; the last one is sticky
+            head = head[0]
+            if advance and len(self.pr_head) > 1:
+                self.pr_head = self.pr_head[1:]
+        return head
+
     def gh(self, words):
         if words[:2] == ['pr', 'list']:
-            return 0, json.dumps([{'url': 'https://gh/pr/9', 'number': 9, 'headRefOid': self.pr_head}]), ''
+            return 0, json.dumps([{'url': 'https://gh/pr/9', 'number': 9, 'headRefOid': self.current_head()}]), ''
         if words[:2] == ['pr', 'checks']:
-            return self.ci
+            ci = self.ci
+            if isinstance(ci, list) and ci and isinstance(ci[0], tuple):  # scripted polls; the last one is sticky
+                if len(ci) > 1:
+                    self.ci = ci[1:]
+                ci = ci[0]
+            return ci
+        if words[:2] == ['repo', 'view']:
+            return 0, 'owner/repo', ''
+        if words[:2] == ['api', 'graphql']:
+            rollup = self.rollup
+            if rollup and (isinstance(rollup[0], list) or rollup[0] is None):  # scripted polls; last is sticky
+                if len(rollup) > 1:
+                    self.rollup = rollup[1:]
+                rollup = rollup[0]
+            if rollup is None:
+                rollup_block = None  # Commit.statusCheckRollup is null before GitHub registers checks
+            else:
+                rollup_block = {'contexts': {'pageInfo': {'hasNextPage': False}, 'nodes': rollup}}
+            return 0, json.dumps({'data': {'repository': {'pullRequest': {'commits': {'nodes': [{'commit': {
+                'oid': self.current_head(advance=True),
+                'statusCheckRollup': rollup_block,
+            }}]}}}}}), ''
         if words[:2] == ['pr', 'view']:
             state = self.merge_state
             if isinstance(state, list) and len(state) > 1:  # scripted polls; the last one is sticky
                 self.merge_state, state = state[1:], state[0]
             elif isinstance(state, list):
                 state, self.merge_state = state[0], state[0]
-            return 0, json.dumps({'state': 'OPEN', 'headRefOid': WORK_SHA, 'mergeCommit': {'oid': MERGE_SHA},
-                                  'mergeStateStatus': state}), ''
+            return 0, json.dumps({'state': 'OPEN', 'headRefOid': self.current_head(advance=True),
+                                  'mergeCommit': {'oid': MERGE_SHA}, 'mergeStateStatus': state}), ''
         if words[:2] == ['run', 'list']:
             return 0, json.dumps([{'databaseId': 41, 'conclusion': 'failure', 'headSha': WORK_SHA}]), ''
         if words[:2] == ['run', 'view']:
@@ -546,6 +576,138 @@ class ShipTest(RunnerTest):
         self.fake.ci = (1, '', 'no checks reported on the tasks/task-7 branch')
         self.assertEqual(self.runner().ship('TASK-7', watch_only=True)['ci_status'], 'no-checks')
 
+    def test_checks_registered_late_after_a_no_checks_report_become_pass(self):
+        self.fake.ci = [(1, '', 'no checks reported on the tasks/task-7 branch'), (0, 'All checks passed', '')]
+        self.fake.rollup = [[], [{'status': 'COMPLETED', 'conclusion': 'SUCCESS'}]]
+        self.assertEqual(self.runner().ship('TASK-7', watch_only=True)['ci_status'], 'pass')
+
+    def test_a_transient_watch_exit_while_checks_are_in_progress_keeps_watching(self):
+        self.fake.ci = [(1, '', 'some internal error'), (0, 'All checks passed', '')]
+        self.fake.rollup = [[{'__typename': 'CheckRun', 'name': 'Tests', 'startedAt': '2026-12-02T10:00:00Z',
+                              'status': 'IN_PROGRESS', 'conclusion': None}],
+                            [{'__typename': 'CheckRun', 'name': 'Tests', 'startedAt': '2026-12-02T10:00:00Z',
+                              'status': 'COMPLETED', 'conclusion': 'SUCCESS'}]]
+        self.assertEqual(self.runner().ship('TASK-7', watch_only=True)['ci_status'], 'pass')
+        self.assertFalse((self.worktree / '.implement-tasks/TASK-7/ci-failure.md').exists())
+
+    def test_a_watch_exit_with_checks_stuck_in_progress_halts_instead_of_failing(self):
+        self.fake.ci = (1, '', 'some internal error')
+        self.fake.rollup = [{'__typename': 'CheckRun', 'name': 'Tests', 'startedAt': '2026-12-02T10:00:00Z',
+                             'status': 'IN_PROGRESS', 'conclusion': None}]
+        with self.assertRaisesRegex(runner.RunnerError, 'still QUEUED/IN_PROGRESS'):
+            self.runner().ship('TASK-7', watch_only=True, timeout=0)
+        self.assertNotIn('fail', self.run_record()['ci_status'])
+
+    def test_a_push_after_wait_for_pr_stops_the_watch_before_any_verdict(self):
+        self.fake.pr_head = [WORK_SHA, 'x' * 40]
+        self.fake.rollup = [[{'status': 'IN_PROGRESS', 'conclusion': None}],
+                            [{'status': 'COMPLETED', 'conclusion': 'FAILURE'}]]
+        with self.assertRaisesRegex(runner.RunnerError, 'does not match the verified commit'):
+            self.runner().ship('TASK-7', watch_only=True)
+        self.assertFalse((self.worktree / '.implement-tasks/TASK-7/ci-failure.md').exists())
+        self.assertEqual(self.run_record()['ci_status'], 'running')
+
+    def test_a_mixed_rollup_watches_pending_checks_before_the_failure_verdict(self):
+        self.fake.ci = (1, '', 'some internal error')
+        self.fake.rollup = [[{'__typename': 'CheckRun', 'name': 'Tests', 'startedAt': '2026-12-02T10:00:00Z',
+                              'status': 'COMPLETED', 'conclusion': 'FAILURE'},
+                             {'__typename': 'CheckRun', 'name': 'Lint', 'startedAt': '2026-12-02T10:01:00Z',
+                              'status': 'IN_PROGRESS', 'conclusion': None}],
+                            [{'__typename': 'CheckRun', 'name': 'Tests', 'startedAt': '2026-12-02T10:00:00Z',
+                              'status': 'COMPLETED', 'conclusion': 'FAILURE'},
+                             {'__typename': 'CheckRun', 'name': 'Lint', 'startedAt': '2026-12-02T10:01:00Z',
+                              'status': 'COMPLETED', 'conclusion': 'SUCCESS'}]]
+        with self.assertRaisesRegex(runner.RunnerError, 'CI failed'):
+            self.runner().ship('TASK-7', watch_only=True)
+        self.assertEqual((self.run_record()['ci_status'], self.run_record()['ci_failures']), ('fail', 1))
+
+    def test_a_failed_external_status_context_triggers_the_fix_request(self):
+        self.fake.ci = (1, '', 'some internal error')
+        self.fake.rollup = [{'__typename': 'StatusContext', 'context': 'deploy', 'state': 'FAILURE'}]
+        with self.assertRaisesRegex(runner.RunnerError, 'CI failed'):
+            self.runner().ship('TASK-7', watch_only=True, timeout=30)
+        self.assertEqual(self.run_record()['ci_status'], 'fail')
+
+    def test_a_watch_error_with_an_inconclusive_nonempty_rollup_keeps_the_gate_closed(self):
+        self.fake.ci = (1, '', 'some internal error')
+        self.fake.rollup = [{'status': 'COMPLETED', 'conclusion': 'SUCCESS'}]
+        with self.assertRaisesRegex(runner.RunnerError, 'no conclusive checks'):
+            self.runner().ship('TASK-7', watch_only=True, timeout=0)
+        self.assertEqual(self.run_record()['ci_status'], 'running')
+        self.assertFalse((self.worktree / '.implement-tasks/TASK-7/ci-failure.md').exists())
+
+    def test_an_inconclusive_watch_error_with_no_checks_never_records_pass(self):
+        self.fake.ci = (1, '', 'gh: an api error occurred')
+        with self.assertRaisesRegex(runner.RunnerError, 'no conclusive checks'):
+            self.runner().ship('TASK-7', watch_only=True, timeout=0)
+        self.assertEqual(self.run_record()['ci_status'], 'running')
+
+    def test_an_inconclusive_watch_error_retries_within_the_deadline_then_passes(self):
+        self.fake.ci = [(1, '', 'gh: an api error occurred'), (0, 'All checks passed', '')]
+        self.fake.rollup = [[], [{'status': 'COMPLETED', 'conclusion': 'SUCCESS'}]]
+        self.assertEqual(self.runner().ship('TASK-7', watch_only=True)['ci_status'], 'pass')
+
+    def test_a_failing_run_superseded_by_a_successful_rerun_is_not_a_failure(self):
+        self.fake.rollup = [{'__typename': 'CheckRun', 'name': 'Tests', 'startedAt': '2026-12-02T10:00:00Z',
+                             'status': 'COMPLETED', 'conclusion': 'FAILURE'},
+                            {'__typename': 'CheckRun', 'name': 'Tests', 'startedAt': '2026-12-02T11:00:00Z',
+                             'status': 'COMPLETED', 'conclusion': 'SUCCESS'}]
+        self.assertEqual(self.runner().ship('TASK-7', watch_only=True)['ci_status'], 'pass')
+
+    def test_a_failing_rerun_supersedes_an_older_success_for_the_same_check(self):
+        self.fake.ci = (1, '', 'some internal error')
+        self.fake.rollup = [{'__typename': 'CheckRun', 'name': 'Tests', 'startedAt': '2026-12-02T10:00:00Z',
+                             'status': 'COMPLETED', 'conclusion': 'SUCCESS'},
+                            {'__typename': 'CheckRun', 'name': 'Tests', 'startedAt': '2026-12-02T11:00:00Z',
+                             'status': 'COMPLETED', 'conclusion': 'FAILURE'}]
+        with self.assertRaisesRegex(runner.RunnerError, 'CI failed'):
+            self.runner().ship('TASK-7', watch_only=True)
+        self.assertEqual(self.run_record()['ci_status'], 'fail')
+
+    def test_a_cancelled_check_does_not_fail_the_watch(self):
+        self.fake.rollup = [{'__typename': 'CheckRun', 'name': 'Tests', 'startedAt': '2026-12-02T10:00:00Z',
+                             'status': 'COMPLETED', 'conclusion': 'CANCELLED'}]
+        self.assertEqual(self.runner().ship('TASK-7', watch_only=True)['ci_status'], 'pass')
+
+    def test_rollup_evidence_is_fetched_as_one_sha_consistent_snapshot(self):
+        self.runner().ship('TASK-7', watch_only=True)
+        self.assertTrue(self.fake.has('gh', 'api', 'graphql'))
+        self.assertFalse(self.fake.has('gh', 'pr', 'view', 'https://gh/pr/9', '--json',
+                                       'headRefOid,statusCheckRollup'))
+
+    def test_a_null_rollup_on_a_fresh_head_enters_the_no_checks_grace_window(self):
+        self.fake.ci = [(1, '', 'no checks reported on the tasks/task-7 branch'), (0, 'All checks passed', '')]
+        self.fake.rollup = [None, [{'__typename': 'CheckRun', 'name': 'Tests', 'startedAt': '2026-12-02T10:00:00Z',
+                                    'status': 'COMPLETED', 'conclusion': 'SUCCESS'}]]
+        self.assertEqual(self.runner().ship('TASK-7', watch_only=True)['ci_status'], 'pass')
+
+    def test_a_persistent_null_rollup_records_no_checks(self):
+        self.fake.ci = (1, '', 'no checks reported on the tasks/task-7 branch')
+        self.fake.rollup = None
+        self.assertEqual(self.runner().ship('TASK-7', watch_only=True)['ci_status'], 'no-checks')
+
+    def test_identically_named_checks_in_different_workflows_stay_distinct(self):
+        self.fake.ci = (1, '', 'some internal error')
+        self.fake.rollup = [[{'__typename': 'CheckRun', 'name': 'test', 'startedAt': '2026-12-02T10:00:00Z',
+                              'status': 'COMPLETED', 'conclusion': 'FAILURE',
+                              'checkSuite': {'app': {'slug': 'github-actions'},
+                                             'workflowRun': {'workflow': {'name': 'CI'}}}},
+                             {'__typename': 'CheckRun', 'name': 'test', 'startedAt': '2026-12-02T11:00:00Z',
+                              'status': 'COMPLETED', 'conclusion': 'SUCCESS',
+                              'checkSuite': {'app': {'slug': 'github-actions'},
+                                             'workflowRun': {'workflow': {'name': 'Release'}}}}],
+                            [{'__typename': 'CheckRun', 'name': 'test', 'startedAt': '2026-12-02T11:30:00Z',
+                              'status': 'COMPLETED', 'conclusion': 'SUCCESS',
+                              'checkSuite': {'app': {'slug': 'github-actions'},
+                                             'workflowRun': {'workflow': {'name': 'CI'}}}},
+                             {'__typename': 'CheckRun', 'name': 'test', 'startedAt': '2026-12-02T11:00:00Z',
+                              'status': 'COMPLETED', 'conclusion': 'SUCCESS',
+                              'checkSuite': {'app': {'slug': 'github-actions'},
+                                             'workflowRun': {'workflow': {'name': 'Release'}}}}]]
+        with self.assertRaisesRegex(runner.RunnerError, 'CI failed'):
+            self.runner().ship('TASK-7', watch_only=True, timeout=30)
+        self.assertEqual(self.run_record()['ci_status'], 'fail')
+
     def test_a_pr_head_other_than_the_verified_sha_is_refused(self):
         self.fake.pr_head = 'x' * 40
         with self.assertRaisesRegex(runner.RunnerError, 'does not match the verified commit'):
@@ -554,8 +716,10 @@ class ShipTest(RunnerTest):
 
     def test_failed_ci_saves_the_logs_and_sends_the_fix_request(self):
         self.fake.ci = (1, 'test  fail', '')
+        self.fake.rollup = [{'__typename': 'CheckRun', 'name': 'Tests', 'startedAt': '2026-12-02T10:00:00Z',
+                             'status': 'COMPLETED', 'conclusion': 'FAILURE'}]
         with self.assertRaisesRegex(runner.RunnerError, 'CI failed'):
-            self.runner().ship('TASK-7', watch_only=True)
+            self.runner().ship('TASK-7', watch_only=True, timeout=30)
         self.assertIn('test_login FAILED', (self.worktree / '.implement-tasks/TASK-7/ci-failure.log').read_text())
         self.assertTrue((self.worktree / '.implement-tasks/TASK-7/ci-failure.md').exists())
         self.assertEqual((self.run_record()['ci_status'], self.run_record()['ci_failures']), ('fail', 1))

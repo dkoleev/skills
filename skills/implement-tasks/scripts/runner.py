@@ -99,10 +99,11 @@ def worktrees_dir():
 
 
 class Runner:
-    def __init__(self, base, run=command, delivery_options=None, poll_interval=15.0):
+    def __init__(self, base, run=command, delivery_options=None, poll_interval=15.0, no_checks_grace_polls=8):
         self.base, self.run = Path(base), run
         self.delivery_options = delivery_options or {}
         self.poll_interval = poll_interval
+        self.no_checks_grace_polls = no_checks_grace_polls
         self.session = run_state.read(self.base / 'session.json')
         missing = [k for k in ('backend', 'delivery_mode', 'primary_checkout', 'primary_branch')
                    if not self.session.get(k)]
@@ -468,17 +469,110 @@ class Runner:
         pr = self.wait_for_pr(run['task_branch'], target, timeout)
         self.record(task_id, pr_url=pr['url'], pr_number=pr['number'], ci_status='running', phase='ci_running',
                     notes='watching CI')
-        code, out, err = self.run(['gh', 'pr', 'checks', pr['url'], '--watch'], str(self.repo))
-        if 'no checks reported' in (out + err).casefold():
-            status = 'no-checks'
-        elif code == 0:
-            status = 'pass'
-        else:
+        status = self.watch_ci(pr['url'], target, timeout)
+        if status == 'fail':
             return self.ci_failed(task_id, run, target)
         state = self.pr_merge_state(pr['url'])
         if state == 'DIRTY':
             return self.pr_conflict(task_id, run, pr)
         return self.record(task_id, ci_status=status, notes=f'CI {status}; next: Approval Gate')
+
+    # Bucketing mirrors gh pr checks' aggregateChecks: fail = FAILURE/TIMED_OUT/ACTION_REQUIRED conclusions
+    # (CANCELLED has its own bucket; SKIPPED/NEUTRAL/STALE/STARTUP_FAILURE are not failures); anything not
+    # completed is pending. StatusContext states map to the same fail/pending buckets.
+    FAILING_CONCLUSIONS = frozenset({'FAILURE', 'TIMED_OUT', 'ACTION_REQUIRED'})
+    FAILING_STATUS_STATES = frozenset({'FAILURE', 'ERROR'})
+    PENDING_CHECK_STATUSES = frozenset({'QUEUED', 'IN_PROGRESS', 'PENDING', 'EXPECTED', 'REQUESTED', 'WAITING'})
+    PENDING_CHECK_CONCLUSIONS = frozenset({'STALE', 'STARTUP_FAILURE'})
+    PENDING_STATUS_STATES = frozenset({'EXPECTED', 'PENDING'})
+
+    @classmethod
+    def classify_checks(cls, rollup):
+        """(failing, pending) from a statusCheckRollup snapshot, which mixes CheckRun and StatusContext entries.
+        Mirrors gh pr checks' eliminateDuplicates: reruns are keyed by name/workflow/app and superseded by
+        startedAt, so same-named jobs from different workflows stay distinct; external StatusContext entries
+        are keyed by context."""
+        latest = {}
+        for check in rollup:
+            if check.get('__typename') == 'StatusContext':
+                key = ('status', check.get('context'))
+            else:  # CheckRun: keep the most recently started attempt of this name/workflow/app combination
+                suite = check.get('checkSuite') or {}
+                run = suite.get('workflowRun') or {}
+                key = ('check', check.get('name'), (run.get('workflow') or {}).get('name'),
+                       (suite.get('app') or {}).get('slug'))
+                if key in latest and (latest[key].get('startedAt') or '') > (check.get('startedAt') or ''):
+                    continue
+            latest[key] = check
+        checks = list(latest.values())
+        failing = [c for c in checks if c.get('conclusion') in cls.FAILING_CONCLUSIONS
+                   or (c.get('__typename') == 'StatusContext' and c.get('state') in cls.FAILING_STATUS_STATES)]
+        pending = [c for c in checks if c.get('status') in cls.PENDING_CHECK_STATUSES
+                   or c.get('conclusion') in cls.PENDING_CHECK_CONCLUSIONS
+                   or (c.get('__typename') == 'StatusContext' and c.get('state') in cls.PENDING_STATUS_STATES)]
+        return failing, pending
+
+    ROLLUP_QUERY = ('query($o:String!,$n:String!,$num:Int!){repository(owner:$o,name:$n){pullRequest(number:$num){'
+                    'commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100){pageInfo{hasNextPage} '
+                    'nodes{__typename ... on CheckRun{name status conclusion startedAt '
+                    'checkSuite{app{slug} workflowRun{workflow{name}}}} '
+                    '... on StatusContext{context state}}}}}}}}}}')
+
+    def pr_rollup(self, url):
+        """(head, rollup, failing, pending) from one SHA-consistent GraphQL snapshot of the PR's tip commit.
+        gh pr view's preload paginates check contexts across separate per-commit queries, so a push
+        mid-pagination can return pages from different heads under one headRefOid; querying the tip commit's
+        statusCheckRollup keeps head and checks on one snapshot, and the commit OID is still compared to the
+        verified target before any verdict."""
+        match = re.search(r'(?i)/([^/]+)/([^/]+)/(?:pull/)?(\d+)/?$', url)
+        owner, name, number = match.group(1), match.group(2), match.group(3)
+        data = json.loads(self.sh('gh', 'api', 'graphql', '-f', f'query={self.ROLLUP_QUERY}',
+                                  '-f', f'o={owner}', '-f', f'n={name}', '-F', f'num={number}'))
+        commit = data['data']['repository']['pullRequest']['commits']['nodes'][0]['commit']
+        # Commit.statusCheckRollup is null before GitHub registers any checks (fresh PRs, zero-check repos).
+        contexts = (commit['statusCheckRollup'] or {'contexts': {'pageInfo': {'hasNextPage': False}, 'nodes': []}})['contexts']
+        if contexts['pageInfo']['hasNextPage']:  # a truncated snapshot can hide failures; never judge it
+            raise RunnerError(f'statusCheckRollup for {url} has more than 100 contexts; re-run ship --watch-only '
+                              'once the check count shrinks or filter the required checks')
+        rollup = contexts['nodes']
+        failing, pending = self.classify_checks(rollup)
+        return commit['oid'], rollup, failing, pending
+
+    def watch_ci(self, url, target, timeout):
+        """Watch PR checks to a verdict. `gh pr checks --watch` can exit non-zero while checks are still running,
+        and a freshly opened PR may report no checks before GitHub registers them, so every verdict is confirmed
+        against statusCheckRollup on the verified head: pending checks are observed before any verdict, only a
+        confirmed failing conclusion reaches ci_failed, pass requires positive watch evidence, and a watch error
+        that the rollup cannot explain keeps the gate closed."""
+        deadline, grace_polls = time.monotonic() + timeout, self.no_checks_grace_polls
+        while True:
+            code, out, err = self.run(['gh', 'pr', 'checks', url, '--watch'], str(self.repo))
+            head, rollup, failing, pending = self.pr_rollup(url)
+            if head != target:  # a push moved the PR off the verified commit; never judge the old SHA
+                raise RunnerError(f'PR {url} head {head[:7]} does not match the verified commit {target[:7]}; '
+                                  're-run the Review Gate on the pushed commit')
+            if pending:  # observe QUEUED/IN_PROGRESS checks (alongside any failures) before issuing a verdict
+                if time.monotonic() >= deadline:
+                    raise RunnerError(f'checks on {url} were still QUEUED/IN_PROGRESS for {int(timeout)}s; '
+                                      're-run ship --watch-only once CI settles')
+                time.sleep(self.poll_interval)
+                continue
+            if failing:
+                return 'fail'
+            if code == 0:  # positive watch evidence: gh pr checks --watch reported every check green
+                return 'pass'
+            if not rollup and 'no checks reported' in (out + err).casefold():
+                if grace_polls > 0 and time.monotonic() < deadline:  # GitHub may register checks a moment later
+                    grace_polls -= 1
+                    time.sleep(self.poll_interval)
+                    continue
+                return 'no-checks'
+            # inconclusive: the watch errored and the rollup proves neither a failure nor completion
+            if time.monotonic() >= deadline:
+                raise RunnerError(f'gh pr checks for {url} exited {code} with no conclusive checks for '
+                                  f'{int(timeout)}s: {(err or out).strip()[:200]}; re-run ship --watch-only')
+            time.sleep(self.poll_interval)
+            continue
 
     def pr_merge_state(self, url, polls=30):
         """mergeStateStatus, waiting out a transient UNKNOWN while GitHub recomputes after the base advances."""
