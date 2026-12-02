@@ -298,6 +298,10 @@ class LaunchTest(RunnerTest):
         self.assertEqual(runner.build_argv('codex', 'gpt-5', 'high', windows=True)[-1],
                          "codex -m 'gpt-5' -c 'model_reasoning_effort=\\\"high\\\"' "
                          "--dangerously-bypass-approvals-and-sandbox --no-daemon")
+        self.assertEqual(runner.build_argv('agy', 'glm-5', None, windows=False),
+                         ['agy', '--model', 'glm-5', '--dangerously-skip-permissions'])
+        self.assertEqual(runner.build_argv('agy', None, 'high', windows=False),
+                         ['agy', '--effort', 'high', '--dangerously-skip-permissions'])
         self.assertEqual(runner.build_argv('pi', "Claude O'Sonnet", None, windows=True)[-1],
                          "pi --model 'Claude O''Sonnet' --approve")
         self.assertEqual(runner.build_argv('pi', None, 'low', windows=True)[-1], "pi --thinking 'low' --approve")

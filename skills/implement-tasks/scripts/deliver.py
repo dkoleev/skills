@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -21,7 +22,9 @@ PASTED_MARKER = 'pasted content'  # Codex / Claude Code collapse marker for an u
 LEFTOVER_LINES = 12               # screen tail scanned for unsent input
 MATCH_CHARS = 48                  # message head/tail matched against the screen tail
 READY_STATES = ('idle', 'done')   # hc reports 'done' after a finished turn; both accept input
-STARTUP_POLLS = 31                # initial probe plus 30 one-second intervals by default
+# Slow Windows harnesses (pwsh shim + codex boot) can exceed a 31-poll budget before
+# accepting the initial prompt, so POSIX keeps 31 while Windows gets a larger allowance.
+STARTUP_POLLS = 91 if os.name == 'nt' else 31  # initial probe plus (N-1) one-second intervals
 BUSY_POLLS = 300
 COMPOSER_PROMPT = re.compile(r'^\s*[›❯>](?:\s|$)')
 

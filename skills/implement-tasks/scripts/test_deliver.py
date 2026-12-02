@@ -205,6 +205,28 @@ class DeliverTests(unittest.TestCase):
         self.assertEqual(result['outcome'], 'gone')
 
 
+    def test_startup_poll_budget_is_platform_aware(self):
+        self.assertGreaterEqual(deliver.STARTUP_POLLS, 31)
+        expected = 91 if os.name == 'nt' else 31
+        self.assertEqual(deliver.STARTUP_POLLS, expected)
+
+    def test_extended_startup_budget_survives_missing_status_past_31_polls(self):
+        fake = FakeHC(status=None)  # pwsh + codex still booting: no agent status yet
+        polls = {'count': 0}
+
+        def count_and_boot():
+            polls['count'] += 1
+            if polls['count'] > 40:  # ready only after the old 31-poll budget would expire
+                fake.status = 'idle'
+
+        fake.on_get = count_and_boot
+        fake.on_send = lambda message: setattr(fake, 'turn', fake.turn + 1)
+        result = run_delivery(fake, startup_polls=91)  # the Windows budget
+        self.assertEqual(result['outcome'], 'submitted')
+        self.assertGreater(polls['count'], 31)
+        self.assertEqual(fake.sends, [POINTER])
+
+
 class MainTests(unittest.TestCase):
 
     def setUp(self):
