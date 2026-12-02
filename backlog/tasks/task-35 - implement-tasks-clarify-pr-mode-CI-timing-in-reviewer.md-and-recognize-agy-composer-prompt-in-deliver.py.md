@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - worker-task-35
 created_date: '2026-12-02T14:25:16Z'
-updated_date: '2026-12-02T14:35:21Z'
+updated_date: '2026-12-02T14:37:04Z'
 labels: []
 dependencies: []
 priority: medium
@@ -26,3 +26,9 @@ Based on 2026-12-02 session in unity-mobile-game-template: (a) on TASK-63 and TA
 - [ ] #2 deliver.py peer_input recognizes agy > composer prompt (anchored to the bottom input box, not transcript lines) so already-consumed messages in agy history do not trigger false unsent failures
 - [ ] #3 Unit tests in test_deliver.py and test_render_prompt.py cover agy transcript+composer parsing and the updated reviewer prompt text
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Trace composer detection and the reviewer prompt's CI wording. 2. Add regression cases for agy transcript and composer lines and post-review CI timing. 3. Run delivery, prompt, and repository checks.
+<!-- SECTION:PLAN:END -->

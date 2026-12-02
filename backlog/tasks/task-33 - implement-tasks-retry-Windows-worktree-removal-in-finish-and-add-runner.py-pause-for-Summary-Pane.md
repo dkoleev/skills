@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - worker-task-33
 created_date: '2026-12-02T14:25:04Z'
-updated_date: '2026-12-02T14:36:17Z'
+updated_date: '2026-12-02T14:37:02Z'
 labels: []
 dependencies: []
 priority: medium
@@ -26,3 +26,9 @@ Based on 2026-12-02 session in unity-mobile-game-template: (a) on TASK-69 and TA
 - [ ] #2 runner.py provides a pause <task-id> subcommand that archives .implement-tasks/<task-id>/ artifacts, opens or redraws the summary-<task-id> tab in the task space without stealing focus, renames the pane, and records phase=awaiting_approval, approval_gate=human, approval_reason, and summary pane IDs via run_state.py
 - [ ] #3 SKILL.md documents the new subcommand and unit tests in test_runner.py cover the cleanup retry and pause flow
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Trace worktree teardown and the existing summary pane procedure. 2. Add bounded cleanup retry and a pause command using the existing archive and status mechanisms. 3. Test both flows and verify the skill documentation.
+<!-- SECTION:PLAN:END -->

@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - worker-task-31
 created_date: '2026-12-02T14:24:53Z'
-updated_date: '2026-12-02T14:35:04Z'
+updated_date: '2026-12-02T14:36:58Z'
 labels: []
 dependencies: []
 priority: high
@@ -27,3 +27,9 @@ Based on 2026-12-02 session in unity-mobile-game-template: (a) on TASK-69 PR #48
 - [ ] #3 ci_failed() is only triggered when at least one check on the target SHA has a failing conclusion
 - [ ] #4 Unit tests in test_runner.py cover delayed check registration, transient --watch exit while IN_PROGRESS, genuine check failure, and genuine zero-check repos
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Trace the ship command's handling of check discovery, watch failures, and target SHA. 2. Add regression tests and implement bounded polling and failure classification. 3. Run Runner tests and the repository checks.
+<!-- SECTION:PLAN:END -->

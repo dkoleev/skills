@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - worker-task-34
 created_date: '2026-12-02T14:25:12Z'
-updated_date: '2026-12-02T14:36:31Z'
+updated_date: '2026-12-02T14:37:02Z'
 labels: []
 dependencies: []
 priority: medium
@@ -26,3 +26,9 @@ Based on 2026-12-02 session in unity-mobile-game-template: (a) TASK-63 had 3 cor
 - [ ] #2 runner.py capture_usage ignores IMPLEMENT_TASKS_REPORT / token= lines and /clear to save hints, while capturing real token/cost summary lines including agy (tok:)
 - [ ] #3 Unit tests in test_runner.py verify round syncing from review-state.json and usage extraction against Claude, Codex, and agy screen samples including IMPLEMENT_TASKS_REPORT lines
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Trace Reviewer report recording and the usage formats from each harness. 2. Cover correction round synchronization and usage extraction with fixtures. 3. Run Runner tests and the repository checks.
+<!-- SECTION:PLAN:END -->
