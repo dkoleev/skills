@@ -25,6 +25,7 @@ import run_state
 
 SCRIPTS = Path(__file__).resolve().parent
 READY_CI = ('pass', 'no-checks')
+FAILING_CONCLUSIONS = frozenset({'FAILURE', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'STALE'})
 USAGE = re.compile(r'tokens?|\$\d|cost', re.I)
 NOOP_EVIDENCE = re.compile(r'- (#\d+|Task) `(file|commit):([^`]+)` \S.*')
 COMMIT_ID = re.compile(r'[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?')
@@ -92,10 +93,11 @@ def worktrees_dir():
 
 
 class Runner:
-    def __init__(self, base, run=command, delivery_options=None, poll_interval=15.0):
+    def __init__(self, base, run=command, delivery_options=None, poll_interval=15.0, no_checks_grace_polls=8):
         self.base, self.run = Path(base), run
         self.delivery_options = delivery_options or {}
         self.poll_interval = poll_interval
+        self.no_checks_grace_polls = no_checks_grace_polls
         self.session = run_state.read(self.base / 'session.json')
         missing = [k for k in ('backend', 'delivery_mode', 'primary_checkout', 'primary_branch')
                    if not self.session.get(k)]
@@ -448,17 +450,44 @@ class Runner:
         pr = self.wait_for_pr(run['task_branch'], target, timeout)
         self.record(task_id, pr_url=pr['url'], pr_number=pr['number'], ci_status='running', phase='ci_running',
                     notes='watching CI')
-        code, out, err = self.run(['gh', 'pr', 'checks', pr['url'], '--watch'], str(self.repo))
-        if 'no checks reported' in (out + err).casefold():
-            status = 'no-checks'
-        elif code == 0:
-            status = 'pass'
-        else:
+        status = self.watch_ci(pr['url'], timeout)
+        if status == 'fail':
             return self.ci_failed(task_id, run, target)
         state = self.pr_merge_state(pr['url'])
         if state == 'DIRTY':
             return self.pr_conflict(task_id, run, pr)
         return self.record(task_id, ci_status=status, notes=f'CI {status}; next: Approval Gate')
+
+    def check_rollup(self, url):
+        """(rollup, failing, pending) checks on the PR head: failing conclusions vs QUEUED/IN_PROGRESS runs."""
+        rollup = json.loads(self.sh('gh', 'pr', 'view', url, '--json', 'statusCheckRollup'))['statusCheckRollup']
+        failing = [c for c in rollup if c.get('conclusion') in FAILING_CONCLUSIONS]
+        pending = [c for c in rollup if c.get('status') in ('QUEUED', 'IN_PROGRESS', 'PENDING')]
+        return rollup, failing, pending
+
+    def watch_ci(self, url, timeout):
+        """Watch PR checks to a verdict. `gh pr checks --watch` can exit non-zero while checks are still running,
+        and a freshly opened PR may report no checks before GitHub registers them, so every verdict is confirmed
+        against statusCheckRollup before ci_failed/no-checks is decided."""
+        deadline, grace_polls = time.monotonic() + timeout, self.no_checks_grace_polls
+        while True:
+            code, out, err = self.run(['gh', 'pr', 'checks', url, '--watch'], str(self.repo))
+            rollup, failing, pending = self.check_rollup(url)
+            if failing:
+                return 'fail'
+            if pending:  # transient --watch exit while checks are still QUEUED/IN_PROGRESS: keep watching
+                if time.monotonic() >= deadline:
+                    raise RunnerError(f'checks on {url} were still QUEUED/IN_PROGRESS for {int(timeout)}s; '
+                                      're-run ship --watch-only once CI settles')
+                time.sleep(self.poll_interval)
+                continue
+            if not rollup and 'no checks reported' in (out + err).casefold():
+                if grace_polls > 0 and time.monotonic() < deadline:  # GitHub may register checks a moment later
+                    grace_polls -= 1
+                    time.sleep(self.poll_interval)
+                    continue
+                return 'no-checks'
+            return 'pass'
 
     def pr_merge_state(self, url, polls=30):
         """mergeStateStatus, waiting out a transient UNKNOWN while GitHub recomputes after the base advances."""

@@ -33,6 +33,7 @@ class Fake:
     def __init__(self, test):
         self.test, self.calls, self.fail, self.sends = test, [], {}, 0
         self.ci = (0, 'All checks passed', '')
+        self.rollup = []
         self.pr_head = WORK_SHA
         self.merge_state = 'CLEAN'
         self.startup_polls = {}
@@ -125,6 +126,13 @@ class Fake:
         if words[:2] == ['pr', 'checks']:
             return self.ci
         if words[:2] == ['pr', 'view']:
+            if words[-1] == 'statusCheckRollup':
+                rollup = self.rollup
+                if rollup and isinstance(rollup[0], list):  # scripted polls; the last one is sticky
+                    if len(rollup) > 1:
+                        self.rollup = rollup[1:]
+                    rollup = rollup[0]
+                return 0, json.dumps({'statusCheckRollup': rollup}), ''
             state = self.merge_state
             if isinstance(state, list) and len(state) > 1:  # scripted polls; the last one is sticky
                 self.merge_state, state = state[1:], state[0]
@@ -495,6 +503,25 @@ class ShipTest(RunnerTest):
         self.fake.ci = (1, '', 'no checks reported on the tasks/task-7 branch')
         self.assertEqual(self.runner().ship('TASK-7', watch_only=True)['ci_status'], 'no-checks')
 
+    def test_checks_registered_late_after_a_no_checks_report_become_pass(self):
+        self.fake.ci = (1, '', 'no checks reported on the tasks/task-7 branch')
+        self.fake.rollup = [[], [{'status': 'COMPLETED', 'conclusion': 'SUCCESS'}]]
+        self.assertEqual(self.runner().ship('TASK-7', watch_only=True)['ci_status'], 'pass')
+
+    def test_a_transient_watch_exit_while_checks_are_in_progress_keeps_watching(self):
+        self.fake.ci = (1, '', 'some internal error')
+        self.fake.rollup = [[{'status': 'IN_PROGRESS', 'conclusion': None}],
+                            [{'status': 'COMPLETED', 'conclusion': 'SUCCESS'}]]
+        self.assertEqual(self.runner().ship('TASK-7', watch_only=True)['ci_status'], 'pass')
+        self.assertFalse((self.worktree / '.implement-tasks/TASK-7/ci-failure.md').exists())
+
+    def test_a_watch_exit_with_checks_stuck_in_progress_halts_instead_of_failing(self):
+        self.fake.ci = (1, '', 'some internal error')
+        self.fake.rollup = [{'status': 'IN_PROGRESS', 'conclusion': None}]
+        with self.assertRaisesRegex(runner.RunnerError, 'still QUEUED/IN_PROGRESS'):
+            self.runner().ship('TASK-7', watch_only=True, timeout=0)
+        self.assertNotIn('fail', self.run_record()['ci_status'])
+
     def test_a_pr_head_other_than_the_verified_sha_is_refused(self):
         self.fake.pr_head = 'x' * 40
         with self.assertRaisesRegex(runner.RunnerError, 'does not match the verified commit'):
@@ -503,6 +530,7 @@ class ShipTest(RunnerTest):
 
     def test_failed_ci_saves_the_logs_and_sends_the_fix_request(self):
         self.fake.ci = (1, 'test  fail', '')
+        self.fake.rollup = [{'status': 'COMPLETED', 'conclusion': 'FAILURE'}]
         with self.assertRaisesRegex(runner.RunnerError, 'CI failed'):
             self.runner().ship('TASK-7', watch_only=True)
         self.assertIn('test_login FAILED', (self.worktree / '.implement-tasks/TASK-7/ci-failure.log').read_text())
