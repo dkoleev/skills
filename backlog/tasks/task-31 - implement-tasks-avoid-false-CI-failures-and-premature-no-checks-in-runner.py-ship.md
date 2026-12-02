@@ -3,9 +3,11 @@ id: TASK-31
 title: >-
   implement-tasks: avoid false CI failures and premature no-checks in runner.py
   ship
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - worker-task-31
 created_date: '2026-12-02T14:24:53Z'
+updated_date: '2026-12-02T14:35:04Z'
 labels: []
 dependencies: []
 priority: high
