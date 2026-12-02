@@ -3,11 +3,11 @@ id: TASK-34
 title: >-
   implement-tasks: sync review round from review-state.json and fix usage
   capture regex
-status: In Progress
+status: Done
 assignee:
   - worker-task-34
 created_date: '2026-12-02T14:25:12Z'
-updated_date: '2026-12-02T14:37:02Z'
+updated_date: '2026-12-02T15:51:47Z'
 labels: []
 dependencies: []
 priority: medium
@@ -22,9 +22,9 @@ Based on 2026-12-02 session in unity-mobile-game-template: (a) TASK-63 had 3 cor
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 runner.py verify-report --role reviewer reads round from <worktree>/.implement-tasks/<task-id>/review-state.json (when present and valid integer) and records it in run.json
-- [ ] #2 runner.py capture_usage ignores IMPLEMENT_TASKS_REPORT / token= lines and /clear to save hints, while capturing real token/cost summary lines including agy (tok:)
-- [ ] #3 Unit tests in test_runner.py verify round syncing from review-state.json and usage extraction against Claude, Codex, and agy screen samples including IMPLEMENT_TASKS_REPORT lines
+- [x] #1 runner.py verify-report --role reviewer reads round from <worktree>/.implement-tasks/<task-id>/review-state.json (when present and valid integer) and records it in run.json
+- [x] #2 runner.py capture_usage ignores IMPLEMENT_TASKS_REPORT / token= lines and /clear to save hints, while capturing real token/cost summary lines including agy (tok:)
+- [x] #3 Unit tests in test_runner.py verify round syncing from review-state.json and usage extraction against Claude, Codex, and agy screen samples including IMPLEMENT_TASKS_REPORT lines
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -32,3 +32,9 @@ Based on 2026-12-02 session in unity-mobile-game-template: (a) TASK-63 had 3 cor
 <!-- SECTION:PLAN:BEGIN -->
 1. Trace Reviewer report recording and the usage formats from each harness. 2. Cover correction round synchronization and usage extraction with fixtures. 3. Run Runner tests and the repository checks.
 <!-- SECTION:PLAN:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Synced review correction rounds into run.json and filtered usage capture to keep real Claude, Codex, and agy summaries. Runner regressions and GitHub checks passed. https://github.com/dkoleev/skills/pull/7
+<!-- SECTION:FINAL_SUMMARY:END -->
