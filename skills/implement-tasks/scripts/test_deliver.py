@@ -205,6 +205,12 @@ class DeliverTests(unittest.TestCase):
         self.assertEqual(result['outcome'], 'gone')
 
 
+    def test_startup_poll_budget_is_platform_aware(self):
+        self.assertGreaterEqual(deliver.STARTUP_POLLS, 31)
+        expected = 91 if os.name == 'nt' else 31
+        self.assertEqual(deliver.STARTUP_POLLS, expected)
+
+
 class MainTests(unittest.TestCase):
 
     def setUp(self):

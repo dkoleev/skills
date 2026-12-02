@@ -50,6 +50,7 @@ LAUNCH = {
     'codex': (['--dangerously-bypass-approvals-and-sandbox', '--no-daemon'], '-m', ['-c', 'model_reasoning_effort="{}"']),
     'claude': (['--dangerously-skip-permissions'], '--model', ['--effort', '{}']),
     'pi': (['--approve'], '--model', ['--thinking', '{}']),
+    'agy': (['--dangerously-skip-permissions'], '--model', ['--effort', '{}']),
 }
 
 
