@@ -25,7 +25,6 @@ import run_state
 
 SCRIPTS = Path(__file__).resolve().parent
 READY_CI = ('pass', 'no-checks')
-FAILING_CONCLUSIONS = frozenset({'FAILURE', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'STALE'})
 USAGE = re.compile(r'tokens?|\$\d|cost', re.I)
 NOOP_EVIDENCE = re.compile(r'- (#\d+|Task) `(file|commit):([^`]+)` \S.*')
 COMMIT_ID = re.compile(r'[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?')
@@ -458,19 +457,36 @@ class Runner:
             return self.pr_conflict(task_id, run, pr)
         return self.record(task_id, ci_status=status, notes=f'CI {status}; next: Approval Gate')
 
+    # CheckRun conclusions/states that count as a CI failure, and the pending signals that mean "keep watching".
+    FAILING_CONCLUSIONS = frozenset({'FAILURE', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'STALE'})
+    FAILING_STATUS_STATES = frozenset({'FAILURE', 'ERROR'})
+    PENDING_CHECK_STATUSES = frozenset({'QUEUED', 'IN_PROGRESS', 'PENDING'})
+    PENDING_STATUS_STATES = frozenset({'EXPECTED', 'PENDING'})
+
+    @classmethod
+    def classify_checks(cls, rollup):
+        """(failing, pending) from a statusCheckRollup, which mixes CheckRun and StatusContext entries:
+        CheckRun uses status/conclusion, external StatusContext uses state."""
+        failing = [c for c in rollup if c.get('conclusion') in cls.FAILING_CONCLUSIONS
+                   or (c.get('__typename') == 'StatusContext' and c.get('state') in cls.FAILING_STATUS_STATES)]
+        pending = [c for c in rollup if c.get('status') in cls.PENDING_CHECK_STATUSES
+                   or (c.get('__typename') == 'StatusContext' and c.get('state') in cls.PENDING_STATUS_STATES)]
+        return failing, pending
+
     def pr_rollup(self, url):
         """(head, rollup, failing, pending) from one statusCheckRollup read: failing conclusions vs
         QUEUED/IN_PROGRESS runs, plus the head SHA so verdicts always apply to the verified commit."""
         pr = json.loads(self.sh('gh', 'pr', 'view', url, '--json', 'headRefOid,statusCheckRollup'))
         rollup = pr['statusCheckRollup']
-        failing = [c for c in rollup if c.get('conclusion') in FAILING_CONCLUSIONS]
-        pending = [c for c in rollup if c.get('status') in ('QUEUED', 'IN_PROGRESS', 'PENDING')]
+        failing, pending = self.classify_checks(rollup)
         return pr['headRefOid'], rollup, failing, pending
 
     def watch_ci(self, url, target, timeout):
         """Watch PR checks to a verdict. `gh pr checks --watch` can exit non-zero while checks are still running,
         and a freshly opened PR may report no checks before GitHub registers them, so every verdict is confirmed
-        against statusCheckRollup on the verified head before ci_failed/no-checks is decided."""
+        against statusCheckRollup on the verified head: pending checks are observed before any verdict, only a
+        confirmed failing conclusion reaches ci_failed, pass requires positive watch evidence, and a watch error
+        that the rollup cannot explain keeps the gate closed."""
         deadline, grace_polls = time.monotonic() + timeout, self.no_checks_grace_polls
         while True:
             code, out, err = self.run(['gh', 'pr', 'checks', url, '--watch'], str(self.repo))
@@ -478,27 +494,28 @@ class Runner:
             if head != target:  # a push moved the PR off the verified commit; never judge the old SHA
                 raise RunnerError(f'PR {url} head {head[:7]} does not match the verified commit {target[:7]}; '
                                   're-run the Review Gate on the pushed commit')
-            if failing:
-                return 'fail'
-            if pending:  # transient --watch exit while checks are still QUEUED/IN_PROGRESS: keep watching
+            if pending:  # observe QUEUED/IN_PROGRESS checks (alongside any failures) before issuing a verdict
                 if time.monotonic() >= deadline:
                     raise RunnerError(f'checks on {url} were still QUEUED/IN_PROGRESS for {int(timeout)}s; '
                                       're-run ship --watch-only once CI settles')
                 time.sleep(self.poll_interval)
                 continue
+            if failing:
+                return 'fail'
+            if code == 0:  # positive watch evidence: gh pr checks --watch reported every check green
+                return 'pass'
             if not rollup and 'no checks reported' in (out + err).casefold():
                 if grace_polls > 0 and time.monotonic() < deadline:  # GitHub may register checks a moment later
                     grace_polls -= 1
                     time.sleep(self.poll_interval)
                     continue
                 return 'no-checks'
-            if code != 0 and not rollup:  # inconclusive: the watch errored and the rollup proves neither failure nor completion
-                if time.monotonic() >= deadline:
-                    raise RunnerError(f'gh pr checks for {url} exited {code} with no conclusive checks for '
-                                      f'{int(timeout)}s: {(err or out).strip()[:200]}; re-run ship --watch-only')
-                time.sleep(self.poll_interval)
-                continue
-            return 'pass'
+            # inconclusive: the watch errored and the rollup proves neither a failure nor completion
+            if time.monotonic() >= deadline:
+                raise RunnerError(f'gh pr checks for {url} exited {code} with no conclusive checks for '
+                                  f'{int(timeout)}s: {(err or out).strip()[:200]}; re-run ship --watch-only')
+            time.sleep(self.poll_interval)
+            continue
 
     def pr_merge_state(self, url, polls=30):
         """mergeStateStatus, waiting out a transient UNKNOWN while GitHub recomputes after the base advances."""

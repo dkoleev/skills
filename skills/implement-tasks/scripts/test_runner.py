@@ -132,7 +132,12 @@ class Fake:
         if words[:2] == ['pr', 'list']:
             return 0, json.dumps([{'url': 'https://gh/pr/9', 'number': 9, 'headRefOid': self.current_head()}]), ''
         if words[:2] == ['pr', 'checks']:
-            return self.ci
+            ci = self.ci
+            if isinstance(ci, list) and ci and isinstance(ci[0], tuple):  # scripted polls; the last one is sticky
+                if len(ci) > 1:
+                    self.ci = ci[1:]
+                ci = ci[0]
+            return ci
         if words[:2] == ['pr', 'view']:
             if 'statusCheckRollup' in words[-1]:
                 rollup = self.rollup
@@ -513,12 +518,12 @@ class ShipTest(RunnerTest):
         self.assertEqual(self.runner().ship('TASK-7', watch_only=True)['ci_status'], 'no-checks')
 
     def test_checks_registered_late_after_a_no_checks_report_become_pass(self):
-        self.fake.ci = (1, '', 'no checks reported on the tasks/task-7 branch')
+        self.fake.ci = [(1, '', 'no checks reported on the tasks/task-7 branch'), (0, 'All checks passed', '')]
         self.fake.rollup = [[], [{'status': 'COMPLETED', 'conclusion': 'SUCCESS'}]]
         self.assertEqual(self.runner().ship('TASK-7', watch_only=True)['ci_status'], 'pass')
 
     def test_a_transient_watch_exit_while_checks_are_in_progress_keeps_watching(self):
-        self.fake.ci = (1, '', 'some internal error')
+        self.fake.ci = [(1, '', 'some internal error'), (0, 'All checks passed', '')]
         self.fake.rollup = [[{'status': 'IN_PROGRESS', 'conclusion': None}],
                             [{'status': 'COMPLETED', 'conclusion': 'SUCCESS'}]]
         self.assertEqual(self.runner().ship('TASK-7', watch_only=True)['ci_status'], 'pass')
@@ -540,6 +545,31 @@ class ShipTest(RunnerTest):
         self.assertFalse((self.worktree / '.implement-tasks/TASK-7/ci-failure.md').exists())
         self.assertEqual(self.run_record()['ci_status'], 'running')
 
+    def test_a_mixed_rollup_watches_pending_checks_before_the_failure_verdict(self):
+        self.fake.ci = (1, '', 'some internal error')
+        self.fake.rollup = [[{'status': 'COMPLETED', 'conclusion': 'FAILURE'},
+                             {'status': 'IN_PROGRESS', 'conclusion': None}],
+                            [{'status': 'COMPLETED', 'conclusion': 'FAILURE'},
+                             {'status': 'COMPLETED', 'conclusion': 'SUCCESS'}]]
+        with self.assertRaisesRegex(runner.RunnerError, 'CI failed'):
+            self.runner().ship('TASK-7', watch_only=True)
+        self.assertEqual((self.run_record()['ci_status'], self.run_record()['ci_failures']), ('fail', 1))
+
+    def test_a_failed_external_status_context_triggers_the_fix_request(self):
+        self.fake.ci = (1, '', 'some internal error')
+        self.fake.rollup = [{'__typename': 'StatusContext', 'state': 'FAILURE'}]
+        with self.assertRaisesRegex(runner.RunnerError, 'CI failed'):
+            self.runner().ship('TASK-7', watch_only=True)
+        self.assertEqual(self.run_record()['ci_status'], 'fail')
+
+    def test_a_watch_error_with_an_inconclusive_nonempty_rollup_keeps_the_gate_closed(self):
+        self.fake.ci = (1, '', 'some internal error')
+        self.fake.rollup = [{'status': 'COMPLETED', 'conclusion': 'SUCCESS'}]
+        with self.assertRaisesRegex(runner.RunnerError, 'no conclusive checks'):
+            self.runner().ship('TASK-7', watch_only=True, timeout=0)
+        self.assertEqual(self.run_record()['ci_status'], 'running')
+        self.assertFalse((self.worktree / '.implement-tasks/TASK-7/ci-failure.md').exists())
+
     def test_an_inconclusive_watch_error_with_no_checks_never_records_pass(self):
         self.fake.ci = (1, '', 'gh: an api error occurred')
         with self.assertRaisesRegex(runner.RunnerError, 'no conclusive checks'):
@@ -547,7 +577,7 @@ class ShipTest(RunnerTest):
         self.assertEqual(self.run_record()['ci_status'], 'running')
 
     def test_an_inconclusive_watch_error_retries_within_the_deadline_then_passes(self):
-        self.fake.ci = (1, '', 'gh: an api error occurred')
+        self.fake.ci = [(1, '', 'gh: an api error occurred'), (0, 'All checks passed', '')]
         self.fake.rollup = [[], [{'status': 'COMPLETED', 'conclusion': 'SUCCESS'}]]
         self.assertEqual(self.runner().ship('TASK-7', watch_only=True)['ci_status'], 'pass')
 
