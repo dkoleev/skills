@@ -22,6 +22,14 @@ npx skills add dkoleev/skills --skill implement-tasks
 npx skills add dkoleev/skills --skill implement-tasks --skill task-review
 ```
 
+`edit-article` needs two third-party skills, installed separately ([ADR-0006](docs/adr/0006-external-companion-skills-installation.md)):
+
+```bash
+npx skills add dkoleev/skills --skill edit-article
+npx skills add petergyang/no-ai-slop --skill no-ai-slop
+npx skills add blader/humanizer
+```
+
 > **Crush:** Crush writes `.crush/.gitignore` containing `*`, so skills installed under `.crush/` are ignored by Git. Commit them with `git add -f .crush/skills/<skill>` if you want them tracked.
 
 ## Skills Catalog
@@ -30,6 +38,8 @@ npx skills add dkoleev/skills --skill implement-tasks --skill task-review
 | :--- | :--- | :--- | :--- |
 | [`implement-tasks`](skills/implement-tasks/SKILL.md) | Dispatches `Backlog.md` `To Do` tasks into isolated Git worktrees via Herdr GUI (`hc` + `herdr-app`) or Herdr TUI (`herdr`), evaluates a post-diff Review Gate (peer-to-peer review with automatic skip for trivial diffs, or `--no-review` for all tasks), shows live progress in a Runner Status Pane, and applies risk-gated auto-merge by default across local merge and GitHub PR + CI delivery modes (requesting `approve` for risky changes, or all tasks with `--handle`). | [Herdr](https://herdr.dev/), [Backlog.md](https://github.com/MrLesk/Backlog.md), [Git](https://git-scm.com/), 1+ supported harness CLI (and [GitHub CLI](https://cli.github.com/) for PR mode) | [Jump to guide](#implement-tasks) |
 | [`task-review`](skills/task-review/SKILL.md) | Reviews a task's diff along three separate axes (**Spec**, **Standards**, **Correctness**) at a Review Depth of `light`, `standard`, or `deep`. Every finding carries a concrete case; only `blocking` findings open Correction Rounds. Used by `implement-tasks` Reviewers and runnable directly on a branch. | [Git](https://git-scm.com/); [Backlog.md](https://github.com/MrLesk/Backlog.md) to read the task's acceptance criteria | [Jump to guide](#task-review) |
+
+| [`edit-article`](skills/edit-article/SKILL.md) | Edits one article file in two stages: [`no-ai-slop`](https://github.com/petergyang/no-ai-slop), then a two-pass [`humanizer`](https://github.com/blader/humanizer) audit. Code, URLs, numbers, quotations, and repository glossary terms stay untouched. Shows the text after each stage and an English report of edits that change meaning. | [`no-ai-slop`](https://github.com/petergyang/no-ai-slop), [`humanizer`](https://github.com/blader/humanizer); [Git](https://git-scm.com/) for the diff | [Jump to guide](#edit-article) |
 
 ---
 
@@ -179,6 +189,17 @@ Invoke it explicitly (`/task-review` or `$task-review`, depending on your harnes
 - *"Use task-review deep since main."*
 
 It reviews the range you name (default: the merge-base with the primary branch up to `HEAD`), reads the task's acceptance criteria from `Backlog.md` when the commits or branch name a task, and reports `## Spec`, `## Standards`, and `## Correctness` with numbered findings. It changes no code.
+
+### `edit-article`
+
+Edits a drafted or generated article in place, in any repository. Invoke it explicitly (`/edit-article <path>` or `$edit-article <path>`):
+
+1. **Install** `edit-article`, `no-ai-slop`, and `humanizer` with the commands in [Installation](#installation). Without both companions it stops and prints them.
+2. **Stage 1** (`no-ai-slop`) removes cliches, binary contrasts, filler openers, epithet triples, and grand conclusions. The text is shown in full.
+3. **Stage 2** (`humanizer`) runs a rewrite pass and an audit pass for rhythm, coherence, and leftover template phrasing, in a neutral engineering tone with no invented facts. The text is shown in full and written to the file.
+4. **Report** (English, whatever the article's language): `before -> after` for edits that change a claim, number, name, or scope; a one-line summary of style-only edits; and passages left alone on doubt. The full diff is `git diff <path>`. The skill never commits.
+
+Code blocks, inline code, URLs, front matter, numbers, versions, quotations, and terms from the target repository's `GLOSSARY.md`, `AGENTS.md`, or `CLAUDE.md` are never changed.
 
 ---
 
