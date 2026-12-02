@@ -81,6 +81,8 @@ class Fake:
             return 0, '{}', ''
         if tool == 'herdr-app':
             return 0, self.herdr(argv[1:]), ''
+        if tool == 'sh':
+            return 0, '', ''
         if tool == 'backlog':
             return 0, json.dumps({'task': CARD}) if words[1:3] == ['task', 'view'] else '', ''
         if tool == 'gh':
@@ -110,13 +112,16 @@ class Fake:
 
     def herdr(self, words):
         if words[0] == 'ls':
-            terminals = [{'terminal': t, 'pane': f'p-{t}'} for t in ('t-runner', 't-worker', 't-review')]
+            terminals = [{'terminal': t, 'pane': f'p-{t}'}
+                         for t in ('t-runner', 't-worker', 't-review', 't-sum')]
             return json.dumps({'spaces': [{'tabs': [{'terminals': terminals}]}]})
         method = words[1]
         if method == 'space.new':
             return json.dumps({'space': 's-7', 'tab': 'tab-7', 'terminal': 't-worker'})
         if method == 'pane.split':
             return json.dumps({'pane': 'p-new', 'terminal': 't-review'})
+        if method == 'tab.new':
+            return json.dumps({'space': 's-7', 'tab': 'tab-sum', 'terminal': 't-sum'})
         return '{}'
 
     def gh(self, words):
@@ -543,6 +548,9 @@ class FinishTest(RunnerTest):
     def setUp(self):
         super().setUp()
         self.set_run()
+        sleep = mock.patch.object(runner.time, 'sleep')
+        sleep.start()
+        self.addCleanup(sleep.stop)
         (self.base / 'TASK-7/summary.md').write_text('# TASK-7')
         evidence = self.worktree / '.implement-tasks/TASK-7'
         (evidence / 'rounds').mkdir(parents=True)
@@ -567,6 +575,7 @@ class FinishTest(RunnerTest):
             self.assertTrue(self.fake.has('hc', 'kill', terminal) and self.fake.has('hc', 'rm', terminal))
         self.assertTrue(self.fake.has('herdr-app', 'do', 'space.close'))
         self.assertTrue(self.fake.has('branch', '-d', 'tasks/task-7'))
+        self.assertTrue(self.fake.has('worktree', 'remove'))
         self.assertFalse(self.worktree.exists())
         self.assertEqual((run['phase'], run['done_commit_sha'], run['archived_files']), ('done', DONE_SHA, 5))
         self.assertEqual(json.loads((self.base / 'session.json').read_text())['base_sha'], DONE_SHA)
@@ -636,6 +645,26 @@ class FinishTest(RunnerTest):
         with self.assertRaisesRegex(runner.RunnerError, r'(?s)cleanup incomplete.*space.close'):
             self.runner().finish('TASK-7')
 
+    def test_cleanup_retries_the_worktree_removal_until_windows_releases_the_handle(self):
+        attempts = {'n': 0}
+        fake = self.fake
+
+        def flaky(argv, cwd=None):
+            argv = [str(a) for a in argv]
+            if argv[:2] == ['git', '-C'] and argv[3:5] == ['worktree', 'remove'] and attempts['n'] < 2:
+                attempts['n'] += 1
+                return 1, '', f'worktree locked (attempt {attempts["n"]})'
+            return fake(argv, cwd)
+
+        run = runner.Runner(self.base, flaky, {'interval': 0, 'idle_polls': 3, 'verify_polls': 2}, 0) \
+            .finish('TASK-7')
+        self.assertEqual(attempts['n'], 2)
+        self.assertEqual(attempts['n'], 2)
+        self.assertFalse(self.worktree.exists())
+        removes = [c for c in self.fake.calls if c[:2] == ['git', '-C'] and c[3:5] == ['worktree', 'remove']]
+        self.assertEqual(len(removes), 1)  # the fake only saw the attempt after Windows released the handle
+        self.assertEqual((run['phase'], run.get('cleanup')), ('done', 'complete'))
+
     def test_a_held_leftover_directory_reports_every_holder(self):
         self.fake.fail[('git', 'worktree', 'remove')] = (0, '', '')  # unregisters but leaves the folder
         held = runner.Runner.holders
@@ -649,6 +678,74 @@ class FinishTest(RunnerTest):
         self.assertTrue(any('12' in c for c in self.fake.calls if c[0] in ('taskkill', 'kill')))
         self.assertFalse(any('11' in c for c in self.fake.calls if c[0] in ('taskkill', 'kill')))
         self.assertEqual(self.run_record()['phase'], 'done')
+
+    def test_a_transiently_held_leftover_is_deleted_on_a_later_attempt(self):
+        self.fake.fail[('git', 'worktree', 'remove')] = (0, '', '')  # unregisters but leaves the folder
+        real = shutil.rmtree
+        attempts = {'n': 0}
+
+        def flaky(path, **kwargs):
+            attempts['n'] += 1
+            if attempts['n'] >= 3:
+                real(path, **kwargs)
+
+        with mock.patch.object(runner.shutil, 'rmtree', side_effect=flaky):
+            run = self.runner().finish('TASK-7')
+        self.assertEqual(attempts['n'], 3)
+        self.assertFalse(self.worktree.exists())
+        self.assertEqual((run['phase'], run.get('cleanup')), ('done', 'complete'))
+
+
+class PauseTest(RunnerTest):
+    def setUp(self):
+        super().setUp()
+        self.set_run()
+        (self.base / 'TASK-7/summary.md').write_text('# TASK-7\n\n## Why approval is needed\n')
+        evidence = self.worktree / '.implement-tasks/TASK-7'
+        evidence.mkdir(parents=True)
+        (evidence / 'ready-report.md').write_text('ready')
+        self.sleep = mock.patch.object(runner.time, 'sleep')
+        self.sleep.start()
+        self.addCleanup(self.sleep.stop)
+
+    def pause(self, reason='the user must judge the schema change'):
+        return self.runner().pause('TASK-7', reason)
+
+    def test_pause_archives_opens_the_summary_tab_and_records_the_approval_gate(self):
+        run = self.pause()
+        self.assertTrue((self.base / 'TASK-7/artifacts/ready-report.md').is_file())
+        self.assertTrue(self.fake.has('herdr-app', 'do', 'tab.new'))
+        call = next(c for c in self.fake.calls if 'tab.new' in c)
+        payload = json.loads(call[-1])
+        self.assertEqual(payload['space'], 's-7')
+        self.assertFalse(payload['focus'])
+        self.assertEqual(payload['name'], 'summary-TASK-7')
+        self.assertTrue(self.fake.has('herdr-app', 'do', 'pane.rename'))
+        rename = next(c for c in self.fake.calls if 'pane.rename' in c)
+        self.assertEqual(json.loads(rename[-1]), {'pane': 'p-t-sum', 'name': 'summary-TASK-7'})
+        self.assertEqual((run['phase'], run['approval_gate'], run['approval_reason']),
+                         ('awaiting_approval', 'human', 'the user must judge the schema change'))
+        self.assertEqual((run['summary_tab_id'], run['summary_terminal_id'], run['summary_pane_id']),
+                         ('tab-sum', 't-sum', 'p-t-sum'))
+        self.assertIn('## Awaiting Human Approval', (self.base / 'status.md').read_text(encoding='utf-8'))
+
+    def test_pause_redraws_a_live_summary_pane_instead_of_a_new_tab(self):
+        self.set_run(summary_terminal_id='t-sum', summary_pane_id='p-t-sum', summary_tab_id='tab-sum')
+        run = self.pause('gaps in verification')
+        self.assertFalse(self.fake.has('herdr-app', 'do', 'tab.new'))
+        self.assertTrue(self.fake.has('hc', 'send', 't-sum'))
+        self.assertEqual((run['phase'], run['approval_reason']), ('awaiting_approval', 'gaps in verification'))
+        self.assertEqual(self.run_record()['summary_pane_id'], 'p-t-sum')
+
+    def test_pause_needs_a_summary_and_a_space(self):
+        (self.base / 'TASK-7/summary.md').unlink()
+        with self.assertRaisesRegex(runner.RunnerError, 'summary.md'):
+            self.pause()
+        (self.base / 'TASK-7/summary.md').write_text('# TASK-7')
+        self.set_run(space_id=None)
+        with self.assertRaisesRegex(runner.RunnerError, 'space_id'):
+            self.pause()
+        self.assertEqual(self.run_record().get('phase'), None)
 
 
 class SendTest(RunnerTest):
