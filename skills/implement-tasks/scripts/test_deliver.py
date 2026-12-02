@@ -245,6 +245,35 @@ class MainTests(unittest.TestCase):
         self.assertEqual(fake.sends, ['round fixed'])
         self.assertEqual(fake.enters, 1)
 
+    def test_peer_does_not_resubmit_a_consumed_agy_message(self):
+        message = 'round fixed'
+        fake = FakeHC(status='working', turn=3)
+
+        def send_to_agy(_):
+            fake.status, fake.turn = 'done', 5
+            fake.screen = f'> {message}\n\nReviewed the fix.\n\n  > \n  ctrl+c to exit'
+
+        fake.on_send = send_to_agy
+        result = deliver.send_peer(fake, TERMINAL, message, interval=0, verify_polls=1)
+        self.assertEqual(result['outcome'], 'submitted')
+        self.assertEqual(fake.sends, [message])
+        self.assertEqual(fake.enters, 0)
+
+    def test_peer_submits_a_draft_in_the_agy_composer(self):
+        message = 'round fixed'
+        fake = FakeHC(status='working', turn=3)
+
+        def leave_draft(_):
+            fake.status, fake.turn = 'done', 4
+            fake.screen = f'> Previous request\n\nDone.\n\n  > {message}\n  ctrl+c to exit'
+
+        fake.on_send = leave_draft
+        fake.on_enter = lambda: setattr(fake, 'status', 'working')
+        result = deliver.send_peer(fake, TERMINAL, message, interval=0, verify_polls=1)
+        self.assertEqual(result['outcome'], 'submitted')
+        self.assertEqual(fake.sends, [message])
+        self.assertEqual(fake.enters, 1)
+
     def test_peer_cli_times_out_without_touching_the_busy_composer(self):
         fake = FakeHC(status='working', turn=3, screen='› round fixed')
         code = deliver.main([TERMINAL, '--peer', '--message', 'round fixed',

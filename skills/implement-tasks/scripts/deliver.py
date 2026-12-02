@@ -23,7 +23,7 @@ MATCH_CHARS = 48                  # message head/tail matched against the screen
 READY_STATES = ('idle', 'done')   # hc reports 'done' after a finished turn; both accept input
 STARTUP_POLLS = 31                # initial probe plus 30 one-second intervals by default
 BUSY_POLLS = 300
-COMPOSER_PROMPT = re.compile(r'^\s*[›❯](?:\s|$)')
+COMPOSER_PROMPT = re.compile(r'^\s*[›❯>](?:\s|$)')
 
 
 class DeliveryFailure(Exception):
@@ -145,7 +145,7 @@ def unsent_input(screen, message):
 
 
 def peer_input(screen, message):
-    # Codex and Claude also show prompts in the transcript above the composer.
+    # Transcript entries can use the same prompt as the composer at the bottom.
     lines = screen.splitlines()
     for index in range(len(lines) - 1, -1, -1):
         if COMPOSER_PROMPT.match(lines[index]):

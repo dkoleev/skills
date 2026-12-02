@@ -44,6 +44,7 @@ Follow `.agents/skills/task-review/SKILL.md` in the worktree when present. Other
 - Every peer message carries `{{task_id}}`, `{{review_token}}`, the round number, and the SHA. Persist `task_id`, `review_depth`, `round`, `latest_sha`, `pending_exchange`, `verdict` in `review-state.json`.
 - At most 5 correction rounds. If a 6th would be needed, or human judgment is required, stop and report `escalated` with the latest SHA, unresolved findings, the Worker's position, and the decision needed.
 - Read the project auto-merge rules before deciding approval. If the Runner supplied no path, check the override in `AGENTS.md` or `CLAUDE.md` and the default `.agents/implement-tasks-auto-merge.md` path. On pass, set `approval=auto` only if the diff is routine, verified without meaningful gaps, and satisfies the project rules. Otherwise set `approval=human` and state the exact reason above the completion line.
+- In `pr` delivery mode, PR CI checks run after review passes. The Runner blocks merge on red CI. Exclude pending post-review PR checks from verification gaps and from the reasons for `approval=human`.
 
 Send the Runner the structured verdict.
 
