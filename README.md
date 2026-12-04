@@ -7,6 +7,7 @@ Reusable, cross-harness agent skills by [dkoleev](https://github.com/dkoleev). D
 | [`implement-tasks`](#implement-tasks) | Runs your `Backlog.md` queue in parallel: one isolated Git worktree per task, peer review, risk-gated auto-merge. |
 | [`task-review`](#task-review) | Reviews a task's diff on three separate axes: **Spec**, **Standards**, **Correctness**. |
 | [`edit-article`](#edit-article) | Removes AI-sounding style from an article in two stages, without touching code, numbers, or quotes. |
+| [`to-doc`](#to-doc) | Distills the current conversation into verified, sanitized project documentation in English. |
 
 ## Installation
 
@@ -22,6 +23,7 @@ Per-skill setup:
 | `implement-tasks` | `npx skills add dkoleev/skills --skill implement-tasks --skill task-review` | [Herdr](https://herdr.dev/), [Backlog.md](https://github.com/MrLesk/Backlog.md), [Git](https://git-scm.com/), one or more [harness CLIs](#supported-harnesses); [GitHub CLI](https://cli.github.com/) for `pr` mode |
 | `task-review` | `npx skills add dkoleev/skills --skill task-review` | [Git](https://git-scm.com/); [Backlog.md](https://github.com/MrLesk/Backlog.md) to read acceptance criteria |
 | `edit-article` | see below | [`no-ai-slop`](https://github.com/petergyang/no-ai-slop) and [`humanizer`](https://github.com/blader/humanizer) ([ADR-0006](docs/adr/0006-external-companion-skills-installation.md)) |
+| `to-doc` | `npx skills add dkoleev/skills --skill to-doc` | None |
 
 `implement-tasks` Reviewers follow `task-review` when it is installed, so install both for the full workflow. `edit-article` needs two third-party skills installed separately:
 
@@ -194,6 +196,17 @@ Edits a drafted or generated article in place, in any repository. Invoke `/edit-
 
 - **Never changed:** code blocks, inline code, URLs, front matter, numbers, versions, quotations, and terms from the target repository's `GLOSSARY.md`, `AGENTS.md`, or `CLAUDE.md`.
 - The full diff is `git diff <path>`. **The skill never commits.**
+
+---
+
+## `to-doc`
+
+Distills the current conversation into verified, sanitized project documentation in English. Invoke `/to-doc [path]` or `$to-doc [path]`.
+
+- **Target resolution:** Uses the explicit path if provided; otherwise scans `docs/` and `README.md`. Updates a single clear match in place, and asks for confirmation before creating a new file under `docs/` or when multiple files could fit.
+- **Repository verification:** Cross-checks commands, script names, file paths, flags, and config values against the repository so stale chat attempts are excluded.
+- **Sanitization:** Replaces passwords, tokens, API keys, private keys, certificates, encryption keys, and machine-local paths with generic placeholders.
+- **Scope boundary:** Writes guides, runbooks, and reference docs in English; leaves `GLOSSARY.md` and `docs/adr/` untouched and flags candidates in the final report. **The skill never commits.**
 
 ---
 
