@@ -160,8 +160,8 @@ def _flood_fill_border_bg(arr: np.ndarray, key_rgb: tuple[int, int, int], tolera
     h, w, _ = arr.shape
     bg_mask = np.zeros((h, w), dtype=bool)
     alpha = arr[:, :, 3]
-    rgb = arr[:, :, :3].astype(np.int16)
-    key = np.asarray(key_rgb, dtype=np.int16)
+    rgb = arr[:, :, :3].astype(np.int32)
+    key = np.asarray(key_rgb, dtype=np.int32)
     dist = np.sqrt(np.sum((rgb - key) ** 2, axis=2))
     candidate = (alpha < 128) | (dist <= tolerance)
 
