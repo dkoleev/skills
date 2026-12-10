@@ -8,6 +8,7 @@ Reusable, cross-harness agent skills by [dkoleev](https://github.com/dkoleev). D
 | [`task-review`](#task-review) | Reviews a task's diff on three separate axes: **Spec**, **Standards**, **Correctness**. |
 | [`edit-article`](#edit-article) | Removes AI-sounding style from an article in two stages, without touching code, numbers, or quotes. |
 | [`to-doc`](#to-doc) | Distills the current conversation into verified, sanitized project documentation in English. |
+| [`pixel-art-forge`](#pixel-art-forge) | Generates production-ready pixel-art sprites, modular UI, and PixiJS v8 spritesheets matched to a reference pack. |
 
 ## Installation
 
@@ -24,6 +25,7 @@ Per-skill setup:
 | `task-review` | `npx skills add dkoleev/skills --skill task-review` | [Git](https://git-scm.com/); [Backlog.md](https://github.com/MrLesk/Backlog.md) to read acceptance criteria |
 | `edit-article` | see below | [`no-ai-slop`](https://github.com/petergyang/no-ai-slop) and [`humanizer`](https://github.com/blader/humanizer) ([ADR-0006](docs/adr/0006-external-companion-skills-installation.md)) |
 | `to-doc` | `npx skills add dkoleev/skills --skill to-doc` | None |
+| `pixel-art-forge` | `npx skills add dkoleev/skills --skill pixel-art-forge` | Python 3.10+ (`Pillow`, `numpy`); harness image generator or `image-generator` subagent |
 
 `implement-tasks` Reviewers follow `task-review` when it is installed, so install both for the full workflow. `edit-article` needs two third-party skills installed separately:
 
@@ -207,6 +209,17 @@ Distills the current conversation into verified, sanitized project documentation
 - **Repository verification:** Cross-checks commands, script names, file paths, flags, and config values against the repository so stale chat attempts are excluded.
 - **Sanitization:** Replaces passwords, tokens, API keys, private keys, certificates, encryption keys, and machine-local paths with generic placeholders.
 - **Scope boundary:** Writes guides, runbooks, and reference docs in English; leaves `GLOSSARY.md` and `docs/adr/` untouched and flags candidates in the final report. **The skill never commits.**
+
+---
+
+## `pixel-art-forge`
+
+Generates production-ready pixel-art sprites, modular UI, and PixiJS v8 spritesheets matched to a reference asset pack. Invoke `/pixel-art-forge` or `$pixel-art-forge` in Antigravity, Codex, Claude Code, or other harnesses.
+
+- **Style extraction:** `scripts/pixel_forge.py analyze` extracts a palette and outline color (`style.json` + swatch) from reference PNGs.
+- **Cross-harness generation:** Uses Antigravity's `image-generator` subagent when available, or falls back to the host harness's native image generation / MCP image tool (e.g., Codex) or a deterministic Python raster fallback.
+- **Deterministic post-processing:** `scripts/pixel_forge.py process` performs border flood-fill chroma removal, binary `0/255` alpha cleanup, grid-aligned downsampling to exact `W x H` dimensions, perceptual palette snapping, and despeckle; `pack` builds PixiJS v8 spritesheet PNG + JSON atlases.
+- **Visual QA gate:** `scripts/pixel_forge.py qa-sheet` renders a 4x nearest-neighbor side-by-side contact sheet against reference assets on the target game background before integration.
 
 ---
 
